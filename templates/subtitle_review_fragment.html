@@ -1,0 +1,74 @@
+<section class="panel hidden subtitle-review" data-tool="subtitles" id="sr-panel">
+  <div class="panel-head">
+    <h2>CapCut 자막 검수</h2>
+    <p>CapCut 자동 자막을 실제 음성과 대조해 오타·재료명·숫자 표기·싱크·줄 넘김·후킹 스타일을 검수하고, 승인한 항목만 프로젝트에 적용합니다.</p>
+  </div>
+
+  <details class="tpl sr-settings" id="sr-settings">
+    <summary>검수 설정 <span class="state" id="sr-settings-state"></span></summary>
+    <div class="tpl-body">
+      <label class="f" for="sr-projects-dir">CapCut 프로젝트 폴더</label>
+      <input id="sr-projects-dir" type="text" placeholder="비우면 기본 폴더 (/Volumes/WD_2TB/CapCut/User Data/Projects/com.lveditor.draft)">
+      <div class="sr-grid">
+        <label class="f">음성 인식 모델<input id="sr-asr-model" type="text"></label>
+        <label class="f">워터마크 소재 이름<input id="sr-watermark" type="text"></label>
+        <label class="f">자막 글꼴 <span class="hint">비우면 바꾸지 않음</span><input id="sr-font-title" type="text" placeholder="카페24 단정해"></label>
+        <label class="f">본문 글꼴 크기<input id="sr-body-size" type="number" min="1" max="100" step="0.5"></label>
+        <label class="f">본문 획 두께 (0~100)<input id="sr-body-stroke" type="number" min="0" max="100" step="1"></label>
+        <label class="f">후킹 글꼴 크기<input id="sr-hook-size" type="number" min="1" max="100" step="0.5"></label>
+        <label class="f">후킹 위치 Y<input id="sr-hook-y" type="number" step="1"></label>
+        <label class="f">지울 앞 추임새 <span class="hint">쉼표로 구분</span><input id="sr-fillers" type="text" placeholder="네, 자, 예, 어, 음, 에"></label>
+        <label class="f">한 줄 최대 폭 (화면 폭 비율)<input id="sr-line-ratio" type="number" min="0.3" max="1" step="0.0001"></label>
+        <label class="f">깜빡임 자막 기준 (초)<input id="sr-min-duration" type="number" min="0" max="2" step="0.05"></label>
+      </div>
+      <label class="sr-check"><input id="sr-body-style" type="checkbox"> 후킹 이후 본문 자막에 글꼴·크기·획 맞추기</label>
+      <label class="sr-check"><input id="sr-full-width" type="checkbox"> 자막 글자 상자 너비를 화면 너비에 맞추기</label>
+      <label class="sr-check"><input id="sr-hook-stroke" type="checkbox"> 후킹 자막에 획 효과 유지</label>
+      <label class="sr-check"><input id="sr-attach-units" type="checkbox"> 숫자와 단위를 붙여 쓰기 (1 리터 → 1리터)</label>
+      <p class="hint">글꼴은 CapCut에서 한 번이라도 그 글꼴을 적용한 프로젝트에서 찾아 씁니다. 후킹 구간은 워터마크 소재가 처음 나오기 전까지입니다. LLM 호출 방식·모델은 SNS 레시피 게시글 설정을 따릅니다.</p>
+      <div class="tpl-foot"><button type="button" id="sr-settings-save" class="secondary">설정 저장</button><button type="button" id="sr-settings-reset" class="ghost">기본값</button></div>
+    </div>
+  </details>
+
+  <div class="card sr-start">
+    <div class="sr-row">
+      <label class="f" for="sr-project">프로젝트</label>
+      <button type="button" id="sr-refresh" class="ghost">목록 새로고침</button>
+    </div>
+    <select id="sr-project"><option value="">프로젝트 불러오는 중…</option></select>
+    <p class="hint" id="sr-root"></p>
+    <label class="f" for="sr-ingredients">재료 목록 <span class="hint">재료명 교정 근거 · 선택</span></label>
+    <textarea id="sr-ingredients" rows="4" maxlength="5000" placeholder="고등어 2마리, 무, 양파, 대파, 간장 5, 고춧가루 4, 설탕 3, 굴소스 2, 식초 1, 다진 마늘 1, 다진 생강, 맛술 6…"></textarea>
+    <div class="btns">
+      <button type="button" id="sr-start">검수 시작</button>
+      <span class="spacer"></span>
+      <select id="sr-history"><option value="">이전 검수 열기…</option></select>
+    </div>
+  </div>
+
+  <div class="card hidden" id="sr-progress">
+    <div class="sr-row"><strong id="sr-progress-title">분석 중</strong><button type="button" id="sr-cancel" class="ghost">취소</button></div>
+    <div class="sr-bar"><span id="sr-bar"></span></div>
+    <p class="hint" id="sr-message" role="status" aria-live="polite"></p>
+  </div>
+
+  <div id="sr-warnings" class="hidden"></div>
+
+  <div class="card hidden" id="sr-review">
+    <div class="sr-row">
+      <h3 id="sr-review-title">검수표</h3>
+      <div class="sr-bulk"><button type="button" id="sr-all" class="ghost">전체 선택</button><button type="button" id="sr-none" class="ghost">전체 해제</button></div>
+    </div>
+    <div class="sr-filters" id="sr-filters"></div>
+    <p class="hint">수정안은 직접 고칠 수 있습니다. 한 자막을 여러 개로 나누려면 <code> / </code>로 구분하세요. ‘확인 필요’ 항목은 기본으로 선택하지 않습니다.</p>
+    <div class="sr-table" id="sr-items"></div>
+    <div class="sr-apply">
+      <span id="sr-selected"></span>
+      <span class="spacer"></span>
+      <span class="hint">적용 전에 CapCut을 완전히 종료(⌘Q)해주세요. 원본은 프로젝트 폴더에 백업됩니다.</span>
+      <button type="button" id="sr-apply">CapCut 프로젝트에 적용</button>
+    </div>
+  </div>
+
+  <div class="card hidden" id="sr-result"></div>
+</section>

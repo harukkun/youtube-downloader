@@ -2616,11 +2616,86 @@ def get_article_settings():
         return base
 
 
+def subtitle_review_defaults() -> dict:
+    return {
+        "projects_dir": "",
+        "asr_model": "mlx-community/whisper-large-v3-turbo",
+        "watermark_name": "워터마크",
+        "hook_size": 11,
+        "hook_stroke": False,
+        "hook_y": 1095,
+        "font_title": "카페24 단정해",
+        "body_style": True,
+        "body_size": 16,
+        "body_stroke": 60,
+        "full_width": True,
+        "fillers": "네, 자, 예, 어, 음, 에",
+        "max_line_ratio": round(960 / 1080, 4),
+        "min_duration": 0.2,
+        "attach_units": True,
+    }
+
+
+def normalize_subtitle_review_settings(data: dict, base: dict | None = None) -> dict:
+    """자막 검수 설정을 검증한다. base 위에 보낸 필드만 덮어쓴다."""
+    cur = dict(base or subtitle_review_defaults())
+
+    def number(key, lo, hi, kind=float):
+        try:
+            value = kind(data[key])
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} 값이 올바르지 않습니다.")
+        if not lo <= value <= hi:
+            raise ValueError(f"{key} 값은 {lo}~{hi} 사이여야 합니다.")
+        cur[key] = value
+
+    if "projects_dir" in data:
+        cur["projects_dir"] = _s(data.get("projects_dir"), 1000)
+    if "asr_model" in data:
+        model = _s(data.get("asr_model"), 200)
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", model):
+            raise ValueError("음성 인식 모델은 'mlx-community/whisper-large-v3-turbo' 형식으로 입력해 주세요.")
+        cur["asr_model"] = model
+    if "watermark_name" in data:
+        cur["watermark_name"] = _s(data.get("watermark_name"), 100) or "워터마크"
+    if "hook_size" in data:
+        number("hook_size", 1, 100)
+    if "hook_y" in data:
+        number("hook_y", -5000, 5000, int)
+    if "font_title" in data:
+        cur["font_title"] = _s(data.get("font_title"), 100)
+    if "body_size" in data:
+        number("body_size", 1, 100)
+    if "body_stroke" in data:
+        number("body_stroke", 0, 100)
+    if "fillers" in data:
+        cur["fillers"] = ", ".join(w for w in re.split(r"[\s,]+", _s(data.get("fillers"), 200)) if w)
+    if "max_line_ratio" in data:
+        number("max_line_ratio", 0.3, 1.0)
+    if "min_duration" in data:
+        number("min_duration", 0, 2)
+    for key in ("hook_stroke", "attach_units", "body_style", "full_width"):
+        if key in data:
+            cur[key] = bool(data[key])
+    return cur
+
+
+def get_subtitle_review_settings() -> dict:
+    saved = load_helper().get("subtitle_review") or {}
+    try:
+        cfg = normalize_subtitle_review_settings(saved)
+    except ValueError:
+        cfg = subtitle_review_defaults()
+    return {**cfg, **{k: get_recipe_settings()[k] for k in ("backend", "model")}}
+
+
 @app.get("/api/helper/settings")
 def api_helper_settings():
     return jsonify({
         "recipe": get_recipe_settings(),
         "recipe_defaults": recipe_defaults(),
+        "subtitle_review": get_subtitle_review_settings(),
+        "subtitle_review_defaults": subtitle_review_defaults(),
         "article": get_article_settings(),
         "article_defaults": {"template": article_document.DEFAULT_TEMPLATE, "instructions": article_document.DEFAULT_INSTRUCTIONS},
         "models": LLM_MODELS,
@@ -2646,8 +2721,15 @@ def api_helper_settings_save():
                 store["article"] = {**cfg, "backend": checked["backend"], "model": checked["model"]}
             except ValueError as e:
                 return jsonify(error=str(e)), 400
+        if "subtitle_review" in data:
+            try:
+                base = {k: v for k, v in get_subtitle_review_settings().items() if k not in ("backend", "model")}
+                store["subtitle_review"] = normalize_subtitle_review_settings(data.get("subtitle_review") or {}, base)
+            except ValueError as e:
+                return jsonify(error=str(e)), 400
         _write_json_atomic(HELPER_FILE, store)
-    return jsonify({"ok": True, "recipe": get_recipe_settings(), "article": get_article_settings()})
+    return jsonify({"ok": True, "recipe": get_recipe_settings(), "article": get_article_settings(),
+                    "subtitle_review": get_subtitle_review_settings()})
 
 
 @app.post("/api/helper/recipe-description")
@@ -2772,6 +2854,9 @@ install_cooking_audio(app)
 
 from auto_edit.routes import install as install_auto_edit
 install_auto_edit(app)
+
+from subtitle_review.routes import install as install_subtitle_review
+install_subtitle_review(app, globals())
 
 from article_builder.routes import install as install_articles
 _SHEET_ERRORS.update({

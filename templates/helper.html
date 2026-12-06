@@ -11,6 +11,8 @@
 <link rel="stylesheet" href="/static/helper.css">
 <link rel="stylesheet" href="/static/article-builder.css">
 <script src="/static/article-builder.js" defer></script>
+<link rel="stylesheet" href="/static/subtitle-review.css">
+<script src="/static/subtitle-review.js" defer></script>
 </head>
 <body>
 <main>
@@ -24,6 +26,7 @@
       <button type="button" class="tool active" data-tool="recipe">📝 SNS 레시피 게시글<small>원본 레시피 → 인스타그램·유튜브·틱톡 게시글</small></button>
       <button type="button" class="tool" data-tool="thumbnail">🖼️ 쇼츠 썸네일 만들기<small>영상 장면 선택 → 세로형 커버 저장</small></button>
       <button type="button" class="tool" data-tool="article">📖 아티클 빌더<small>레시피와 영상 장면으로 블로그 글 완성</small></button>
+      <button type="button" class="tool" data-tool="subtitles">🎬 CapCut 자막 검수<small>음성 대조 · 오타 · 싱크 · 줄 분리</small></button>
       <div class="tool soon">＋ 더 많은 기능 준비 중<small>제목·태그·고정 댓글 등</small></div>
     </aside>
 
@@ -31,6 +34,7 @@
       <!-- 기능 1: SNS 레시피 게시글 제작 -->
       {% include "recipe_fragment.html" %}
       {% include "article_fragment.html" %}
+      {% include "subtitle_review_fragment.html" %}
       <section class="panel hidden" data-tool="thumbnail">
         <div class="panel-head">
           <h2>쇼츠 썸네일 만들기</h2>
@@ -72,7 +76,7 @@
   // ---- 기능 전환 (왼쪽 목록) -------------------------------------------------
   document.querySelectorAll('.tool[data-tool]').forEach(b => b.addEventListener('click', () => selectTool(b.dataset.tool)));
   function selectTool(key) {
-    if (!['recipe','thumbnail','article'].includes(key)) key = 'recipe';
+    if (!['recipe','thumbnail','article','subtitles'].includes(key)) key = 'recipe';
     document.querySelectorAll('.tool[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === key));
     document.querySelectorAll('.panel[data-tool]').forEach(p => p.classList.toggle('hidden', p.dataset.tool !== key));
     try { localStorage.setItem('helper.tool', key); } catch {}
@@ -80,7 +84,7 @@
     document.dispatchEvent(new CustomEvent('helper:tool', {detail: key}));
   }
   const params = new URLSearchParams(location.search);   // 현황판에서 넘어올 때: ?row=N&src=…&dish=…#thumbnail
-  selectTool(location.hash === '#article' ? 'article' : location.hash === '#thumbnail' || params.has('row') ? 'thumbnail' : (() => { try { return localStorage.getItem('helper.tool'); } catch { return null; } })() || 'recipe');
+  selectTool(location.hash === '#article' ? 'article' : location.hash === '#subtitles' ? 'subtitles' : location.hash === '#thumbnail' || params.has('row') ? 'thumbnail' : (() => { try { return localStorage.getItem('helper.tool'); } catch { return null; } })() || 'recipe');
 
   window.addEventListener('hashchange', () => selectTool(location.hash.slice(1)));
 

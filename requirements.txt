@@ -6,3 +6,5 @@ anthropic>=1.0  # 업로드 헬퍼: 호출 방식을 API로 쓸 때만 필요
 pysubs2>=1.8,<2
 
 pycapcut==0.0.3  # 자동 편집: CapCut 초안 생성
+
+pillow>=10  # 자막 검수: 자막 줄 폭 측정
