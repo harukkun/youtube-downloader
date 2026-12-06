@@ -12,13 +12,15 @@ import uuid
 from .analysis import complement, intersect
 
 VIDEO_EXTENSIONS = {'.mp4', '.mov', '.mkv', '.webm', '.m4v'}
+# Mac 기본 CapCut 프로젝트 폴더: 프로젝트가 외장 드라이브에 있다 (자동 편집·자막 검수 공통)
+MAC_LIBRARY = Path('/Volumes/WD_2TB/CapCut/User Data/Projects/com.lveditor.draft')
 
 
 def library_root():
     if os.environ.get('CAPCUT_DRAFTS_DIR'):
         return Path(os.environ['CAPCUT_DRAFTS_DIR']).expanduser().resolve()
     if sys.platform == 'darwin':
-        return Path.home() / 'Movies/CapCut/User Data/Projects/com.lveditor.draft'
+        return MAC_LIBRARY
     return Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'CapCut/User Data/Projects/com.lveditor.draft'
 
 

@@ -32,6 +32,7 @@ AI 서비스에 영상을 전송하지 않습니다.
 - 결과와 원본 복사본은 자동 삭제하지 않으므로 긴 영상 작업 시 저장 공간을 확보하세요.
 
 `AUTO_EDIT_DATA_DIR`로 작업 위치, `CAPCUT_DRAFTS_DIR`로 캡컷 프로젝트 폴더를 바꿀 수 있습니다.
+Mac의 캡컷 프로젝트 기본 폴더는 `/Volumes/WD_2TB/CapCut/User Data/Projects/com.lveditor.draft`입니다(`auto_edit/capcut.py`의 `MAC_LIBRARY`, 자막 검수와 공통).
 외부 접속 시에도 캡컷 열기는 브라우저 접속자가 아니라 **서버 컴퓨터**에서 수행됩니다.
 
 ## 검증
