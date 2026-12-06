@@ -13,15 +13,20 @@
 <script src="/static/article-builder.js" defer></script>
 <link rel="stylesheet" href="/static/subtitle-review.css">
 <script src="/static/subtitle-review.js" defer></script>
+<!-- 기능 메뉴 숨김 상태는 첫 화면부터 반영 (깜빡임 방지) -->
+<script>try { if (localStorage.getItem('helper.toolsHidden') === '1') document.documentElement.classList.add('tools-hidden'); } catch {}</script>
 </head>
 <body>
 <main>
   <nav class="global-nav" aria-label="주요 메뉴"><a class="brand" href="/"><span class="logo"></span>콘텐츠 작업실</a><div class="links"><a href="/">다운로드</a><a href="/edit-helper">편집 헬퍼</a><a href="/auto-edit">자동 편집</a><a href="/helper" aria-current="page">업로드 헬퍼</a><a href="/upload-process">업로드 프로세스</a><a href="/shorts">쇼츠 현황판</a><a href="/references">레퍼 체크</a></div></nav>
-  <div class="head"><h1><span class="logo"></span>유튜브 업로드 헬퍼</h1></div>
+  <div class="head">
+    <h1><span class="logo"></span>유튜브 업로드 헬퍼</h1>
+    <button type="button" class="ghost tools-toggle" id="toolsToggle" aria-controls="helperTools" aria-expanded="true" title="기능 메뉴 숨기기/보기"><span class="tools-toggle-icon" aria-hidden="true"></span><span id="toolsToggleLabel">기능 메뉴 숨기기</span></button>
+  </div>
 
   <div class="layout">
     <!-- 기능 목록: 새 기능은 여기 버튼 하나 + 아래 section.panel 하나를 추가한다 -->
-    <aside class="card tools">
+    <aside class="card tools" id="helperTools">
       <h2>기능</h2>
       <button type="button" class="tool active" data-tool="recipe">📝 SNS 레시피 게시글<small>원본 레시피 → 인스타그램·유튜브·틱톡 게시글</small></button>
       <button type="button" class="tool" data-tool="thumbnail">🖼️ 쇼츠 썸네일 만들기<small>영상 장면 선택 → 세로형 커버 저장</small></button>
@@ -87,6 +92,16 @@
   selectTool(location.hash === '#article' ? 'article' : location.hash === '#subtitles' ? 'subtitles' : location.hash === '#thumbnail' || params.has('row') ? 'thumbnail' : (() => { try { return localStorage.getItem('helper.tool'); } catch { return null; } })() || 'recipe');
 
   window.addEventListener('hashchange', () => selectTool(location.hash.slice(1)));
+
+  // ---- 기능 메뉴 노출/숨김 ------------------------------------------------------
+  function setToolsHidden(hidden) {
+    document.documentElement.classList.toggle('tools-hidden', hidden);
+    $('toolsToggle').setAttribute('aria-expanded', String(!hidden));
+    $('toolsToggleLabel').textContent = hidden ? '기능 메뉴 보기' : '기능 메뉴 숨기기';
+    try { localStorage.setItem('helper.toolsHidden', hidden ? '1' : '0'); } catch {}
+  }
+  $('toolsToggle').addEventListener('click', () => setToolsHidden(!document.documentElement.classList.contains('tools-hidden')));
+  setToolsHidden(document.documentElement.classList.contains('tools-hidden'));
 
   // ---- 썸네일 만들기 → 현황판 등록 -------------------------------------------------
   // 대상 행은 현황판에서 넘어온 값으로 미리 고르거나, 아래 검색·드롭다운으로 직접 고른다.
