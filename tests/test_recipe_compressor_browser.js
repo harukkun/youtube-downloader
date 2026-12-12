@@ -1,0 +1,134 @@
+// Run tests/recipe_compressor_browser_fixture.py first. No real AI or Internet requests.
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+
+const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881';
+
+(async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const errors = [];
+  const context = await browser.newContext({ viewport: { width: 1400, height: 1050 } });
+  const page = await context.newPage();
+  page.on('pageerror', err => errors.push(err.message));
+  page.setDefaultTimeout(20000);
+
+  await page.goto(`${base}/recipe-compressor`);
+
+  // 1. Project title input must sit directly above YouTube URL input in DOM geometry
+  const titleBox = await page.locator('#rcProjectTitle').boundingBox();
+  const urlBox = await page.locator('#rcUrl').boundingBox();
+  assert.ok(titleBox && urlBox, 'Both #rcProjectTitle and #rcUrl must be visible');
+  assert.ok(titleBox.y < urlBox.y, `Expected #rcProjectTitle (y=${titleBox.y}) above #rcUrl (y=${urlBox.y})`);
+
+  // 2. Submit URL + title and verify hook candidates, recipe candidates, recovered badge, and missing-item banner
+  await page.locator('#rcProjectTitle').fill('참치 무조림 테스트');
+  await page.locator('#rcUrl').fill('https://youtu.be/dQw4w9WgXcQ');
+  await page.locator('#rcStart').click();
+
+  await page.locator('#rcHooksList .rc-item').first().waitFor({ state: 'visible' });
+  await page.locator('#rcRecipesList .rc-item').first().waitFor({ state: 'visible' });
+  await page.waitForFunction(() => {
+    const player = document.getElementById('rcPlayer');
+    return player && !player.hidden && player.readyState >= 1;
+  });
+
+  const hookCount = await page.locator('#rcHooksList .rc-item').count();
+  const recipeCountBefore = await page.locator('#rcRecipesList .rc-item').count();
+  assert.ok(hookCount >= 2, `Expected >=2 hook candidates, got ${hookCount}`);
+  assert.ok(recipeCountBefore >= 3, `Expected >=3 recipe candidates (including recovered), got ${recipeCountBefore}`);
+
+  // Recovered badge and missing-item warning banner
+  assert.ok((await page.locator('#rcRecipesList').innerText()).includes('참고 복구'));
+  await page.locator('#rcMissingBox').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#rcMissingBox').innerText()).includes('고춧가루 1T'));
+
+  // Reference recipe collapsible details shows auto-fetched text
+  await page.locator('#rcRefDetails summary').click();
+  assert.ok((await page.locator('#rcRefText').inputValue()).includes('고춧가루 1T'));
+
+  // 3. Play a segment in video preview player
+  await page.locator('#rcHooksList .rc-item button').filter({ hasText: '구간 재생' }).first().click();
+  await page.waitForFunction(() => document.getElementById('rcPlayer').readyState >= 2);
+  await page.locator('#rcPlayer').evaluate(v => v.pause());
+
+  // 4. Add a manual range clip via UI -> added to recipe list and updates total duration without errors
+  const recipeTotalBefore = await page.locator('#rcRecipeTotal').innerText();
+  await page.locator('#rcManualStart').fill('2.0');
+  await page.locator('#rcManualEnd').fill('3.5');
+  await page.locator('#rcManualText').fill('수동 추가 양념 설명');
+  await page.locator('#rcAddRecipe').click();
+
+  await page.waitForFunction(
+    prevCount => document.querySelectorAll('#rcRecipesList .rc-item').length === prevCount + 1,
+    recipeCountBefore,
+  );
+  const recipeTotalAfter = await page.locator('#rcRecipeTotal').innerText();
+  assert.notEqual(recipeTotalAfter, recipeTotalBefore, 'Expected #rcRecipeTotal to update after manual clip add');
+  assert.ok((await page.locator('#rcRecipesList').innerText()).includes('수동 추가 양념 설명'));
+  assert.equal(await page.locator('#rcError').isVisible(), false, 'Expected no error after adding manual clip');
+
+  // 4b. Toggle second hook checkbox and adjust 0.1s timing via UI
+  const hookTotalBefore = await page.locator('#rcHookTotal').innerText();
+  await page.locator('#rcHooksList .rc-item input[type="checkbox"]').nth(1).check();
+  await page.waitForFunction(
+    prev => document.getElementById('rcHookTotal').textContent !== prev,
+    hookTotalBefore,
+  );
+  const firstHookEnd = page.locator('#rcHooksList .rc-item').first().locator('input[type="number"]').nth(1);
+  const endBefore = Number(await firstHookEnd.inputValue());
+  const adjustedEnd = (endBefore + 0.1).toFixed(1);
+  await firstHookEnd.fill(adjustedEnd);
+  await firstHookEnd.dispatchEvent('change');
+  await page.waitForFunction(
+    expected => document.querySelector('#rcHooksList .rc-item input[type="number"]:nth-of-type(1)') !== null &&
+      document.querySelectorAll('#rcHooksList .rc-item')[0].querySelectorAll('input[type="number"]')[1].value === expected,
+    adjustedEnd,
+  );
+
+  // 4c. Reference recipe re-check preserves manual clip
+  await page.locator('#rcRefText').fill('무 300g, 참치캔 1개, 간장 2T, 고춧가루 1T, 대파 약간 (수정)');
+  await page.locator('#rcRefRecheck').click();
+  await page.waitForFunction(() => {
+    const status = document.getElementById('rcStatus')?.textContent || '';
+    const badge = document.getElementById('rcBadge')?.textContent || '';
+    return status.includes('참고 레시피 대조 완료') && badge.includes('검토 준비 완료');
+  });
+  assert.ok((await page.locator('#rcRecipesList').innerText()).includes('수동 추가 양념 설명'));
+
+  // 5. Submit selected clips -> MP4 links, ZIP link, draft JSON link, and CapCut open button
+  await page.locator('#rcSubmit').click();
+  await page.locator('#rcResults a[href*="/clips/"]').first().waitFor({ state: 'visible', timeout: 30000 });
+  await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
+  await page.locator('#rcResults a[href*="/draft"]').waitFor({ state: 'visible' });
+  await page.locator('#rcOpenCapcut').waitFor({ state: 'visible' });
+
+  // Clicking CapCut open button displays returned project name message
+  await page.locator('#rcOpenCapcut').click();
+  await page.waitForFunction(() => {
+    const el = document.getElementById('rcCapcutStatus');
+    return el && el.textContent.includes('참치 무조림 테스트');
+  });
+
+  // 6. Reload restores the active job from localStorage
+  await page.reload();
+  await page.waitForFunction(
+    expected => document.querySelectorAll('#rcRecipesList .rc-item').length === expected,
+    recipeCountBefore + 1,
+  );
+  assert.equal(await page.locator('#rcProjectTitle').inputValue(), '참치 무조림 테스트');
+  await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
+
+  // 7. Mobile viewport (390px) has zero horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  const noOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+  );
+  assert.equal(noOverflow, true, 'Expected zero horizontal overflow at 390px mobile viewport');
+
+  assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
+  await browser.close();
+  console.log('Recipe compressor browser flow passed');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

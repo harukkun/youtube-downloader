@@ -6,14 +6,182 @@
   <title>레시피 압축 · 콘텐츠 작업실</title>
   <link rel="icon" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/helper.css">
+  <link rel="stylesheet" href="/static/recipe-compressor.css">
+  <script src="/static/recipe-compressor.js" defer></script>
 </head>
 <body>
-<main>
-  <nav class="global-nav" aria-label="주요 메뉴"><a class="brand" href="/"><span class="logo"></span>콘텐츠 작업실</a><div class="links"><a href="/">다운로드</a><a href="/edit-helper">편집 헬퍼</a><a href="/recipe-compressor" aria-current="page">레시피 압축</a><a href="/auto-edit">자동 편집</a><a href="/helper">업로드 헬퍼</a><a href="/upload-process">업로드 프로세스</a><a href="/shorts">쇼츠 현황판</a><a href="/references">레퍼 체크</a></div></nav>
-  <section class="card">
-    <h1>레시피 압축</h1>
-    <p>긴 요리 영상에서 후킹과 핵심 레시피를 압축해 클립과 캡컷 프로젝트를 준비합니다.</p>
+<main class="rc-page">
+  <nav class="global-nav" aria-label="주요 메뉴">
+    <a class="brand" href="/"><span class="logo"></span>콘텐츠 작업실</a>
+    <div class="links">
+      <a href="/">다운로드</a>
+      <a href="/edit-helper">편집 헬퍼</a>
+      <a href="/recipe-compressor" aria-current="page">레시피 압축</a>
+      <a href="/auto-edit">자동 편집</a>
+      <a href="/helper">업로드 헬퍼</a>
+      <a href="/upload-process">업로드 프로세스</a>
+      <a href="/shorts">쇼츠 현황판</a>
+      <a href="/references">레퍼 체크</a>
+    </div>
+  </nav>
+
+  <header class="rc-heading">
+    <div>
+      <p class="rc-eyebrow">RECIPE COMPRESSOR / 2-트랙 쇼츠 압축</p>
+      <h1>레시피 압축</h1>
+      <p>긴 요리 영상에서 도입부 후킹 후보와 3분 이내 핵심 레시피를 자동으로 추려 개별 클립과 16:9 캡컷 프로젝트를 준비합니다.</p>
+    </div>
+  </header>
+
+  <section class="card rc-input-card" aria-label="영상 입력">
+    <div class="rc-section-head">
+      <h2>1. 프로젝트 및 유튜브 영상 입력</h2>
+      <div class="rc-history-controls">
+        <select id="rcHistory" aria-label="이전 작업 선택">
+          <option value="">이전 작업 선택</option>
+        </select>
+        <button type="button" id="rcNewJob" class="ghost">새 작업</button>
+      </div>
+    </div>
+
+    <form id="rcForm" class="rc-form">
+      <div class="rc-field-group">
+        <label class="rc-label" for="rcProjectTitle">
+          프로젝트 타이틀 <span>캡컷 프로젝트명 기준 · 비워두면 영상 제목을 자동 사용합니다</span>
+        </label>
+        <input id="rcProjectTitle" type="text" maxlength="100" placeholder="예: 10분 완성 참치 무조림">
+      </div>
+
+      <div class="rc-field-group">
+        <label class="rc-label" for="rcUrl">
+          유튜브 원본 URL <span>단일 요리 영상 링크</span>
+        </label>
+        <div class="rc-url-row">
+          <input id="rcUrl" type="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off">
+          <button type="submit" id="rcStart">분석 시작</button>
+        </div>
+      </div>
+    </form>
   </section>
+
+  <section class="card rc-status-card" aria-live="polite">
+    <div class="rc-status-top">
+      <div class="rc-status-left">
+        <span id="rcBadge" class="rc-badge">대기 중</span>
+        <span id="rcMeta" class="rc-meta"></span>
+      </div>
+      <button type="button" id="rcCancel" class="ghost" hidden>작업 취소</button>
+    </div>
+    <p id="rcStatus" class="rc-status-text">프로젝트 타이틀과 유튜브 URL을 입력한 뒤 분석 시작을 눌러주세요.</p>
+    <p id="rcUsage" class="rc-usage"></p>
+    <div id="rcError" class="msg err" role="alert" hidden></div>
+  </section>
+
+  <section class="card rc-ref-card">
+    <details id="rcRefDetails">
+      <summary>
+        <span class="rc-summary-title">참고 레시피 (영상 설명글 · 고정 댓글)</span>
+        <span id="rcRefSummaryState" class="rc-summary-state">분석 시 자동 수집</span>
+      </summary>
+      <div class="rc-ref-body">
+        <div id="rcRefWarning" class="rc-warning-note" hidden></div>
+        <textarea id="rcRefText" rows="6" placeholder="영상 설명글과 고정 댓글이 자동으로 채워집니다. 필요한 재료나 과정을 수정한 뒤 재대조할 수 있습니다."></textarea>
+        <div class="rc-ref-actions">
+          <span class="hint">참고 레시피를 수정해 재대조하면 수동 편집 구간은 유지한 채 누락된 과정만 복구·경고합니다.</span>
+          <button type="button" id="rcRefRecheck" class="secondary" disabled>참고 레시피 재대조</button>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <div class="rc-workspace">
+    <div class="rc-media-col">
+      <section class="card rc-player-card">
+        <div class="rc-section-head">
+          <h2>2. 영상 미리보기</h2>
+          <span id="rcSegment" class="rc-segment-tag"></span>
+        </div>
+        <div id="rcEmptyVideo" class="rc-empty-video">
+          분석을 시작하면 1080p 원본 영상이 준비되어 후보 구간을 바로 재생할 수 있습니다.
+        </div>
+        <video id="rcPlayer" controls playsinline preload="metadata" hidden></video>
+        <div class="rc-player-tools">
+          <label class="rc-inline-check">
+            <input type="checkbox" id="rcLoop">
+            선택 구간 반복 재생
+          </label>
+          <span id="rcVideoState" class="rc-video-state"></span>
+        </div>
+
+        <div class="rc-manual-box">
+          <h3>직접 구간 추가</h3>
+          <div class="rc-manual-times">
+            <div class="rc-time-col">
+              <label for="rcManualStart">시작 (초)</label>
+              <input id="rcManualStart" type="number" min="0" step="0.1" placeholder="0.0">
+              <button type="button" id="rcMarkStart" class="secondary" disabled>현재 위치 시작</button>
+            </div>
+            <div class="rc-time-col">
+              <label for="rcManualEnd">종료 (초)</label>
+              <input id="rcManualEnd" type="number" min="0" step="0.1" placeholder="3.0">
+              <button type="button" id="rcMarkEnd" class="secondary" disabled>현재 위치 종료</button>
+            </div>
+          </div>
+          <label class="rc-label" for="rcManualText">
+            구간 메모 / 대사 <span>선택</span>
+          </label>
+          <input id="rcManualText" type="text" maxlength="500" placeholder="예: 양념장 비율 설명 구간">
+          <div class="rc-manual-actions">
+            <button type="button" id="rcAddHook" class="secondary" disabled>후킹에 추가</button>
+            <button type="button" id="rcAddRecipe" class="secondary" disabled>레시피에 추가</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card rc-results-card">
+        <div class="rc-section-head">
+          <h2>4. 추출 결과 &amp; 캡컷</h2>
+          <span id="rcResultSummary" class="rc-meta"></span>
+        </div>
+        <div id="rcResults" class="rc-results" aria-live="polite">
+          <p class="rc-empty">선택한 클립을 추출하면 개별 MP4, 전체 ZIP, 캡컷 프로젝트가 이곳에 준비됩니다.</p>
+        </div>
+      </section>
+    </div>
+
+    <div class="rc-candidates-col">
+      <section class="card">
+        <div class="rc-section-head">
+          <h2>3-A. 후킹 후보</h2>
+          <span id="rcHookTotal" class="rc-total-pill">선택 0개 · 00:00.0</span>
+        </div>
+        <p class="hint">쇼츠 도입부에 쓸 감탄·호기심·추천 구간입니다. 0.1초 단위로 시작·종료를 다듬을 수 있습니다.</p>
+        <div id="rcHooksList" class="rc-list">
+          <div class="rc-empty">분석이 완료되면 후킹 후보가 표시됩니다.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="rc-section-head">
+          <h2>3-B. 핵심 레시피 후보</h2>
+          <span id="rcRecipeTotal" class="rc-total-pill">선택 0개 · 00:00.0 / 03:00</span>
+        </div>
+        <p class="hint">시간순 핵심 조리 구간입니다. 목표 길이 03:00 이내로 압축하며 참고 레시피 대조 결과가 반영됩니다.</p>
+        <div id="rcMissingBox" class="rc-missing-box" hidden></div>
+        <div id="rcRecipesList" class="rc-list">
+          <div class="rc-empty">분석이 완료되면 핵심 레시피 구간이 표시됩니다.</div>
+        </div>
+      </section>
+
+      <section class="card rc-submit-bar">
+        <div class="rc-submit-info">
+          <strong id="rcSubmitCount">선택된 클립 0개</strong>
+          <span id="rcSubmitHint" class="hint">후킹 클립 → 2초 빈 간격 → 레시피 순서로 16:9 캡컷 프로젝트와 개별 MP4/ZIP을 생성합니다.</span>
+        </div>
+        <button type="button" id="rcSubmit" class="big" disabled>선택한 클립 추출 + 캡컷 생성</button>
+      </section>
+    </div>
+  </div>
 </main>
 </body>
 </html>
