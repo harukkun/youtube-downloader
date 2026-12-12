@@ -530,7 +530,7 @@ class TestAnalysis(unittest.TestCase):
             analyze_video,
         )
 
-        self.assertEqual(VERSION, 1)
+        self.assertEqual(VERSION, 2)
         self.assertEqual(HOOK_KINDS, ('tasting_reaction', 'emotion_curiosity', 'promise_recommendation'))
         self.assertEqual(RECIPE_KINDS, ('ingredient', 'prep', 'cook', 'heat_time', 'tip', 'finish'))
         self.assertEqual(RECIPE_MAX_SECONDS, 180.0)
@@ -703,6 +703,20 @@ class TestAnalysis(unittest.TestCase):
             self.assertGreater(total_seconds(res2['recipes']), 0.0)
             self.assertEqual([r['start_id'] for r in res2['recipes']], sorted(r['start_id'] for r in res2['recipes']))
 
+        # 2nd-pass LLM merging two adjacent candidates into one contiguous range succeeds,
+        # while selecting a segment outside candidates still raises ValueError
+        from recipe_compressor.analysis import _validate_budget
+
+        id_to_idx = {s['id']: i for i, s in enumerate(segments)}
+        cands = [
+            {'start_id': 1, 'end_id': 2, 'kind': 'prep', 'priority': 'essential', 'recovered_from_reference': False},
+            {'start_id': 3, 'end_id': 4, 'kind': 'cook', 'priority': 'essential', 'recovered_from_reference': False},
+        ]
+        merged_valid = _validate_budget({'selected': [{'start_id': 1, 'end_id': 4}]}, cands, id_to_idx)
+        self.assertEqual([(r['start_id'], r['end_id'], r['kind']) for r in merged_valid], [(1, 2, 'prep'), (3, 4, 'cook')])
+        with self.assertRaises(ValueError):
+            _validate_budget({'selected': [{'start_id': 1, 'end_id': 5}]}, cands, id_to_idx)
+
     def test_reference_coverage_recovers_missing_step_and_flags_unspoken_item(self):
         from recipe_compressor.analysis import RECIPE_MAX_SECONDS, analyze_video, check_reference_coverage
 
@@ -836,6 +850,23 @@ class TestAnalysis(unittest.TestCase):
             self.assertEqual(attempts['n'], 2)
             self.assertEqual(len(res['hooks']), 10)
             self.assertEqual([h['score'] for h in res['hooks']], sorted((h['score'] for h in res['hooks']), reverse=True))
+
+            # Slightly-over-8s multi-segment hook is trimmed to <= 8s rather than discarded
+            res_trim = analyze_video(
+                segments,
+                settings,
+                reference_text='',
+                cache_dir=Path(tmp) / 'cache_trim',
+                llm=lambda *_a: {
+                    'hooks': [
+                        {'start_id': 1, 'end_id': 3, 'kind': 'tasting_reaction', 'score': 92, 'reason': '긴 시식 구간'},
+                    ],
+                    'recipes': [],
+                },
+                notify=lambda _m, _u: None,
+            )
+            self.assertEqual(len(res_trim['hooks']), 1)
+            self.assertEqual((res_trim['hooks'][0]['start_id'], res_trim['hooks'][0]['end_id']), (1, 2))
 
             with self.assertRaises(InterruptedError):
                 analyze_video(
@@ -1843,6 +1874,201 @@ class TestRoutes(unittest.TestCase):
         html = res.get_data(as_text=True)
         self.assertIn('후킹 클립', html)
         self.assertIn('조리 대사 추출', html)
+
+
+class TestBenchmarkScoring(unittest.TestCase):
+    """Pure offline unit tests for benchmark overlap, recall, failure buckets, and sampling."""
+
+    def _orig_segments(self):
+        return [
+            {'id': 1, 'start_ms': 0, 'end_ms': 4000, 'text': '안녕하세요 오늘은 초간단 계란볶음밥을 만들어볼게요.'},
+            {'id': 2, 'start_ms': 4000, 'end_ms': 8500, 'text': '대파 한 대를 송송 썰어서 파기름 준비를 합니다.'},
+            {'id': 3, 'start_ms': 8500, 'end_ms': 13000, 'text': '팬에 식용유 세 큰술을 두르고 중불에서 파를 볶아주세요.'},
+            {'id': 4, 'start_ms': 13000, 'end_ms': 18000, 'text': '간장 한 큰술을 팬 가장자리에 눌러 태우듯 부어줍니다.'},
+            {'id': 5, 'start_ms': 18000, 'end_ms': 23000, 'text': '찬밥 한 공기와 계란 두 개를 넣고 센불에서 빠르게 볶아주세요.'},
+            {'id': 6, 'start_ms': 23000, 'end_ms': 28000, 'text': '마지막에 후추 톡톡 뿌리고 참기름 반 큰술로 마무리합니다.'},
+            {'id': 7, 'start_ms': 28000, 'end_ms': 33000, 'text': '와 한 입 먹자마자 불향이 미쳤네요 진짜 밥도둑이에요!'},
+        ]
+
+    def test_text_overlap_score_handles_korean_spacing_and_rejects_unrelated_polite_endings(self):
+        from tests import recipe_compressor_benchmark as bench
+
+        similar = bench.text_overlap_score(
+            '양파를 얇게 채 썰어주세요',
+            '양파 얇게 채썰고 대파도 썰어요',
+        )
+        self.assertGreaterEqual(similar, 0.35)
+
+        noisy = bench.text_overlap_score(
+            '[음악] 와 이거 진짜 밥도둑이네요!',
+            '와 이거 진짜 밥도둑이에요',
+        )
+        self.assertGreaterEqual(noisy, 0.7)
+
+        unrelated = bench.text_overlap_score(
+            '양파를 얇게 채 썰어주세요',
+            '간장 두 큰술을 넣어주세요',
+        )
+        self.assertLess(unrelated, 0.35)
+
+        tiny_fragment = bench.text_overlap_score('네', '양파를 얇게 채 썰어 네모나게 둡니다')
+        self.assertLess(tiny_fragment, 0.35)
+
+    def test_evaluate_hook_hit_top3_top10_and_mapped_time(self):
+        from tests import recipe_compressor_benchmark as bench
+
+        orig = self._orig_segments()
+        short_cues = [
+            {'id': 1, 'start_ms': 0, 'end_ms': 4200, 'text': '와 한 입 먹자마자 불향이 미쳤네요 진짜 밥도둑!'},
+            {'id': 2, 'start_ms': 7200, 'end_ms': 11500, 'text': '대파 한 대를 송송 썰어줍니다.'},
+        ]
+
+        # Hit at rank 1 -> both top3 and top10
+        hooks_top1 = [
+            {'start_id': 7, 'end_id': 7, 'score': 95, 'kind': 'tasting_reaction'},
+            {'start_id': 1, 'end_id': 1, 'score': 80, 'kind': 'promise_recommendation'},
+        ]
+        res_top1 = bench.evaluate_hook_hit(short_cues, orig, hooks_top1)
+        self.assertTrue(res_top1['hit_top10'])
+        self.assertTrue(res_top1['hit_top3'])
+        self.assertEqual(res_top1['best_rank'], 1)
+        self.assertIsNone(res_top1['failure_category'])
+
+        # Hit at rank 4 -> top10 True, top3 False
+        hooks_rank4 = [
+            {'start_id': 1, 'end_id': 1, 'score': 95, 'kind': 'promise_recommendation'},
+            {'start_id': 2, 'end_id': 2, 'score': 90, 'kind': 'emotion_curiosity'},
+            {'start_id': 3, 'end_id': 3, 'score': 85, 'kind': 'emotion_curiosity'},
+            {'start_id': 7, 'end_id': 7, 'score': 80, 'kind': 'tasting_reaction'},
+        ]
+        res_rank4 = bench.evaluate_hook_hit(short_cues, orig, hooks_rank4)
+        self.assertTrue(res_rank4['hit_top10'])
+        self.assertFalse(res_rank4['hit_top3'])
+        self.assertEqual(res_rank4['best_rank'], 4)
+
+    def test_evaluate_hook_hit_failure_categories(self):
+        from tests import recipe_compressor_benchmark as bench
+
+        orig = self._orig_segments()
+
+        # Visual-only / unspoken hook not present anywhere in original captions
+        short_unspoken = [
+            {'id': 1, 'start_ms': 0, 'end_ms': 3500, 'text': '편의점 신상 소스로 3분 만에 끝내는 야식'},
+        ]
+        res_unspoken = bench.evaluate_hook_hit(
+            short_unspoken,
+            orig,
+            [{'start_id': 7, 'end_id': 7, 'score': 95, 'kind': 'tasting_reaction'}],
+        )
+        self.assertFalse(res_unspoken['hit_top10'])
+        self.assertEqual(res_unspoken['failure_category'], 'visual_only_or_unspoken')
+
+        # Over-compression: present in raw_hooks, dropped from final hooks
+        short_spoken = [
+            {'id': 1, 'start_ms': 0, 'end_ms': 4000, 'text': '와 한 입 먹자마자 불향이 미쳤네요 진짜 밥도둑이에요'},
+        ]
+        res_over = bench.evaluate_hook_hit(
+            short_spoken,
+            orig,
+            predicted_hooks=[{'start_id': 1, 'end_id': 1, 'score': 80, 'kind': 'promise_recommendation'}],
+            raw_hooks=[{'start_id': 7, 'end_id': 7, 'score': 70, 'kind': 'tasting_reaction'}],
+        )
+        self.assertFalse(res_over['hit_top10'])
+        self.assertEqual(res_over['failure_category'], 'over_compression')
+
+    def test_evaluate_recipe_recall_and_failure_breakdown(self):
+        from tests import recipe_compressor_benchmark as bench
+
+        orig = self._orig_segments()
+        short_cues = [
+            # 0-7s opening hook (excluded from recipe body)
+            {'id': 1, 'start_ms': 0, 'end_ms': 4500, 'text': '와 불향이 미쳤네요 진짜 밥도둑!'},
+            # Covered by final predicted recipes (seg 2, 3, 5)
+            {'id': 2, 'start_ms': 7200, 'end_ms': 11000, 'text': '대파 한 대를 송송 썰어서 준비해요.'},
+            {'id': 3, 'start_ms': 11000, 'end_ms': 15000, 'text': '식용유 세 큰술 두르고 중불에서 파를 볶아주세요.'},
+            # Dropped by 180s compression (in raw_recipes seg 4, missing from final)
+            {'id': 4, 'start_ms': 15000, 'end_ms': 19500, 'text': '간장 한 큰술을 팬 가장자리에 눌러 태우듯 부어줍니다.'},
+            # Spoken in original (seg 6) but missed by extractor
+            {'id': 5, 'start_ms': 19500, 'end_ms': 23500, 'text': '마지막에 후추 톡톡 뿌리고 참기름 반 큰술로 마무리합니다.'},
+            # Unspoken in original (Short-only voiceover)
+            {'id': 6, 'start_ms': 23500, 'end_ms': 27000, 'text': '도시락 반찬으로 싸가도 정말 깔끔합니다.'},
+            # CTA outro near end (excluded from recipe body)
+            {'id': 7, 'start_ms': 27000, 'end_ms': 30000, 'text': '구독과 좋아요 알림 설정 부탁드립니다.'},
+        ]
+
+        final_recipes = [
+            {'start_id': 2, 'end_id': 3, 'kind': 'prep', 'priority': 'essential'},
+            {'start_id': 5, 'end_id': 5, 'kind': 'cook', 'priority': 'essential'},
+        ]
+        raw_recipes = [
+            {'start_id': 2, 'end_id': 4, 'kind': 'cook', 'priority': 'essential'},
+            {'start_id': 5, 'end_id': 5, 'kind': 'cook', 'priority': 'essential'},
+        ]
+
+        res = bench.evaluate_recipe_recall(
+            short_cues=short_cues,
+            original_segments=orig,
+            predicted_recipes=final_recipes,
+            raw_recipes=raw_recipes,
+        )
+        # Body cues are id 2, 3, 4, 5, 6 (5 cues; id 1 is hook, id 7 is CTA outro)
+        self.assertEqual(res['total_body_cues'], 5)
+        self.assertEqual(res['covered_body_cues'], 2)
+        self.assertAlmostEqual(res['recall'], 0.4, places=4)
+        self.assertEqual(res['spoken_body_cues'], 4)
+        self.assertAlmostEqual(res['spoken_recall'], 0.5, places=4)
+        self.assertEqual(res['failures']['over_compression'], 1)
+        self.assertEqual(res['failures']['llm_miss'], 1)
+        self.assertEqual(res['failures']['visual_only_or_unspoken'], 1)
+        self.assertEqual(res['failures']['subtitle_miss'], 0)
+
+    def test_aggregate_and_select_diverse_pairs(self):
+        from tests import recipe_compressor_benchmark as bench
+
+        items = [
+            {'status': 'uploaded', 'dish_title': 'A1', 'source': {'url': 'https://youtu.be/aaaaaaaaaaa', 'channel': 'ChA'}, 'platforms': {'youtube': {'url': 'https://youtube.com/shorts/11111111111'}}},
+            {'status': 'uploaded', 'dish_title': 'A2', 'source': {'url': 'https://youtu.be/bbbbbbbbbbb', 'channel': 'ChA'}, 'platforms': {'youtube': {'url': 'https://youtube.com/shorts/22222222222'}}},
+            {'status': 'uploaded', 'dish_title': 'B1', 'source': {'url': 'https://youtu.be/ccccccccccc', 'channel': 'ChB'}, 'platforms': {'youtube': {'url': 'https://youtube.com/shorts/33333333333'}}},
+            {'status': 'ready', 'dish_title': 'Skip', 'source': {'url': 'https://youtu.be/ddddddddddd', 'channel': 'ChC'}, 'platforms': {'youtube': {'url': 'https://youtube.com/shorts/44444444444'}}},
+            {'status': 'uploaded', 'dish_title': 'C1', 'source': {'url': 'https://youtu.be/eeeeeeeeeee', 'channel': 'ChC'}, 'platforms': {'youtube': {'url': 'https://youtube.com/shorts/55555555555'}}},
+        ]
+        ordered = bench.order_diverse_candidates(items)
+        self.assertEqual(len(ordered), 4)
+        # First 3 entries should come from 3 distinct channels before repeating ChA
+        self.assertEqual(len({x['channel'] for x in ordered[:3]}), 3)
+
+        summary = bench.aggregate_benchmark_results([
+            {
+                'hook': {'hit_top10': True, 'hit_top3': True, 'failure_category': None},
+                'recipe': {
+                    'recall': 0.9, 'spoken_recall': 0.95, 'total_body_cues': 10,
+                    'covered_body_cues': 9, 'spoken_body_cues': 10, 'covered_spoken_cues': 9,
+                    'failures': {'subtitle_miss': 0, 'over_compression': 1, 'visual_only_or_unspoken': 0, 'llm_miss': 0},
+                },
+                'recipe_duration_s': 140.0,
+            },
+            {
+                'hook': {'hit_top10': False, 'hit_top3': False, 'failure_category': 'visual_only_or_unspoken'},
+                'recipe': {
+                    'recall': 0.7, 'spoken_recall': 0.85, 'total_body_cues': 10,
+                    'covered_body_cues': 7, 'spoken_body_cues': 8, 'covered_spoken_cues': 7,
+                    'failures': {'subtitle_miss': 1, 'over_compression': 0, 'visual_only_or_unspoken': 2, 'llm_miss': 0},
+                },
+                'recipe_duration_s': 160.0,
+            },
+        ])
+        self.assertEqual(summary['sample_count'], 2)
+        self.assertAlmostEqual(summary['hook_top10_rate'], 0.5)
+        self.assertAlmostEqual(summary['hook_top3_rate'], 0.5)
+        self.assertAlmostEqual(summary['recipe_recall_mean'], 0.8)
+        self.assertAlmostEqual(summary['recipe_recall_micro'], 0.8)
+        self.assertAlmostEqual(summary['avg_recipe_duration_s'], 150.0)
+        self.assertFalse(summary['meets_hook_baseline'])
+        self.assertTrue(summary['meets_recipe_baseline'])
+        self.assertEqual(summary['recipe_failures']['over_compression'], 1)
+        self.assertEqual(summary['recipe_failures']['visual_only_or_unspoken'], 2)
+        self.assertEqual(summary['hook_failures']['visual_only_or_unspoken'], 1)
+
 
 
 
