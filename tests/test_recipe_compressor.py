@@ -1498,6 +1498,96 @@ class TestService(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     svc.open_capcut(job_id)
 
+    def test_eof_tolerance_intermediate_stream_and_duration_race_regressions(self):
+        import shutil
+        from recipe_compressor.service import Service, _find_source_video
+
+        def fake_llm(*_args):
+            return {
+                'hooks': [{'start_id': 2, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 92, 'reason': '감탄'}],
+                'recipes': [
+                    {'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential'},
+                    {'start_id': 4, 'end_id': 4, 'kind': 'finish', 'priority': 'essential'},
+                ],
+            }
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            # Simulate leftover yt-dlp intermediate streams alongside final source.mp4
+            (Path(directory) / 'source.f137.mp4').write_bytes(b'partial-video')
+            (Path(directory) / 'source.f248.webm').write_bytes(b'partial-webm')
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        def fake_light_audio(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'audio.wav'
+            shutil.copy2(self.light_audio, dst)
+            return dst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Regression 2: _find_source_video ignores yt-dlp intermediate stream files
+            only_intermediate = Path(tmp) / 'intermediate_only'
+            only_intermediate.mkdir()
+            (only_intermediate / 'source.f137.mp4').write_bytes(b'video-only')
+            (only_intermediate / 'source.f248.webm').write_bytes(b'video-only')
+            self.assertIsNone(_find_source_video(only_intermediate))
+
+            svc = Service(tmp, llm=fake_llm, settings_fn=lambda: {'backend': 'test', 'model': 'test-model'})
+            probed_shorter = {'duration': 11.96, 'width': 1280, 'height': 720, 'video_codec': 'h264', 'audio_codec': 'aac', 'subtitles': []}
+            with (
+                patch('hooks.media.remote_info', return_value={'title': '길이 오차 테스트', 'duration': 12.0}),
+                patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=(self._sample_segments(), 'youtube_manual_json3')),
+                patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}),
+                patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+                patch('hooks.media.download', side_effect=fake_download),
+                patch('hooks.media.probe', return_value=probed_shorter),
+            ):
+                created = svc.create_job('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+                job_id = created['id']
+                ready = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'ready' and j['video_ready'])
+
+                # Regression 3a: probed duration (11.96s) is preserved and not overwritten by info_duration (12.0s)
+                self.assertAlmostEqual(ready['duration'], 11.96, places=2)
+                self.assertEqual(svc.source_video_path(job_id).name, 'source.mp4')
+
+                # Regression 2b: source_video_path refuses to serve while video_ready is False
+                svc.store.update(job_id, video_ready=False)
+                with self.assertRaises(FileNotFoundError):
+                    svc.source_video_path(job_id)
+                svc.store.update(job_id, video_ready=True)
+
+                # Regression 1a: simulate clip touching metadata EOF (12.0s > probed 11.96s); toggling checkbox must succeed
+                raw_state = svc.store.read(job_id)
+                raw_state['recipes'][-1]['end'] = 12.0
+                svc.store.write(job_id, raw_state)
+
+                full_recipes = svc.get_job(job_id)['recipes']
+                full_recipes[0]['selected'] = False
+                after_toggle = svc.update_candidates(job_id, recipes=full_recipes)
+                self.assertFalse(after_toggle['recipes'][0]['selected'])
+                self.assertFalse(after_toggle['recipes'][-1]['manual_timing'])
+
+                # Regression 1b: editing end within _EOF_CLAMP_TOL_S (12.0s vs 11.96s) clamps cleanly to duration
+                edited_recipes = svc.get_job(job_id)['recipes']
+                edited_recipes[-1] = {**edited_recipes[-1], 'start': 10.1, 'end': 12.0}
+                after_clamp = svc.update_candidates(job_id, recipes=edited_recipes)
+                self.assertTrue(after_clamp['recipes'][-1]['manual_timing'])
+                self.assertEqual(after_clamp['recipes'][-1]['end'], 11.96)
+
+                # Regression 1c: sub-millisecond ranges that round to zero length are rejected
+                with self.assertRaises(ValueError):
+                    svc.add_manual_clip(job_id, 'recipe', 1.0001, 1.0002, text='너무 짧음')
+                with self.assertRaises(ValueError):
+                    svc.update_candidates(job_id, hooks=[{**after_clamp['hooks'][0], 'start': 1.0001, 'end': 1.0002}])
+
+                # Regression 3b: cancel() on an already-completed job does not overwrite its completion message
+                ready_msg = svc.get_job(job_id)['message']
+                after_cancel = svc.cancel(job_id)
+                self.assertEqual(after_cancel['status'], 'ready')
+                self.assertEqual(after_cancel['message'], ready_msg)
+
 
 
 

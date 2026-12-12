@@ -76,7 +76,7 @@ def _find_source_video(source_dir: Path) -> Path | None:
     if not source_dir.is_dir():
         return None
     for candidate in sorted(source_dir.glob('source.*')):
-        if candidate.suffix.lower() in _VIDEO_SUFFIXES and candidate.is_file():
+        if candidate.stem == 'source' and candidate.suffix.lower() in _VIDEO_SUFFIXES and candidate.is_file():
             return candidate
     return None
 
@@ -328,11 +328,12 @@ class Service:
     def cancel(self, ident: str) -> dict:
         """Signal cancellation for an active background job."""
         ident = valid_id(ident)
-        state = self.store.read(ident)
-        self._get_cancel_event(ident).set()
-        if state.get('busy'):
-            state = self.store.update(ident, message='작업을 취소하는 중...')
-        return self._public(state)
+        with self.store.lock:
+            state = self.store.read(ident)
+            self._get_cancel_event(ident).set()
+            if state.get('busy'):
+                state = self.store.update(ident, message='작업을 취소하는 중...')
+            return self._public(state)
 
     def _download_source(
         self,
@@ -453,7 +454,12 @@ class Service:
                         else 0.0
                     )
             if duration_s > 0:
-                self.store.update(ident, duration=duration_s)
+                with self.store.lock:
+                    current = self.store.read(ident)
+                    if not current.get('video_ready') and float(current.get('duration') or 0.0) <= 0:
+                        self.store.update(ident, duration=duration_s)
+                    elif float(current.get('duration') or 0.0) > 0:
+                        duration_s = float(current['duration'])
 
             _check_cancelled(cancel_event, '분석을 취소했습니다.')
             self.store.update(ident, message='AI 2-트랙(후킹·레시피) 분석 중...')
@@ -575,17 +581,25 @@ class Service:
             if 'start' in raw or 'end' in raw:
                 new_start = _parse_seconds(raw['start']) if 'start' in raw else float(orig['start'])
                 new_end = _parse_seconds(raw['end']) if 'end' in raw else float(orig['end'])
-                if duration > 0 and duration < new_end <= duration + 1e-6:
-                    new_end = duration
-                if new_start < 0.0 or new_end <= new_start or (duration > 0 and new_end > duration):
-                    raise ValueError('클립 시작/종료 시간이 영상 길이를 벗어납니다.')
                 timing_changed = (
                     abs(new_start - float(orig['start'])) > _TIMING_EPS
                     or abs(new_end - float(orig['end'])) > _TIMING_EPS
                 )
-                item['start'] = round(new_start, 3)
-                item['end'] = round(new_end, 3)
-                if timing_changed or raw.get('manual_timing') is True:
+                if timing_changed:
+                    if duration > 0 and duration < new_end <= duration + _EOF_CLAMP_TOL_S:
+                        new_end = duration
+                    if new_start < 0.0 or new_end <= new_start or (duration > 0 and new_end > duration):
+                        raise ValueError('클립 시작/종료 시간이 영상 길이를 벗어납니다.')
+                    start_rounded = round(new_start, 3)
+                    end_rounded = round(new_end, 3)
+                    if duration > 0 and end_rounded > duration:
+                        end_rounded = duration
+                    if end_rounded <= start_rounded:
+                        raise ValueError('클립 시작과 종료 시간 간격이 너무 짧습니다.')
+                    item['start'] = start_rounded
+                    item['end'] = end_rounded
+                    item['manual_timing'] = True
+                elif raw.get('manual_timing') is True:
                     item['manual_timing'] = True
 
             if 'selected' in raw:
@@ -659,7 +673,9 @@ class Service:
 
             label = str(text or '').strip()[:_MAX_TEXT_LEN]
             start_rounded = round(start_s, 3)
-            end_rounded = round(end_s, 3)
+            end_rounded = min(round(end_s, 3), duration)
+            if end_rounded <= start_rounded:
+                raise ValueError('클립 시작과 종료 시간 간격이 너무 짧습니다.')
 
             if group == 'hook':
                 clip = {
@@ -1060,7 +1076,9 @@ class Service:
     def source_video_path(self, ident: str) -> Path:
         """Return the local 1080p source video path once downloaded."""
         ident = valid_id(ident)
-        self.store.read(ident)
+        state = self.store.read(ident)
+        if not state.get('video_ready'):
+            raise FileNotFoundError('원본 영상이 아직 준비되지 않았습니다.')
         path = _find_source_video(self.store.directory('jobs', ident) / 'source')
         if path is None or not path.is_file():
             raise FileNotFoundError('원본 영상이 아직 준비되지 않았습니다.')
