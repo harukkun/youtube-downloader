@@ -1713,6 +1713,53 @@ class TestService(unittest.TestCase):
                 self.assertTrue((svc.store.directory('jobs', job_id) / 'source' / 'source.mp4').is_file())
                 self.assertFalse((svc.store.directory('jobs', job_id) / 'audio').exists())
 
+    def test_light_audio_403_falls_back_to_source_video_and_avoids_concurrent_downloads(self):
+        import shutil
+        from recipe_compressor.service import Service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            events = []
+
+            def fake_llm(system, prompt, schema, backend, model):
+                return {
+                    'hooks': [{'start_id': 1, 'end_id': 1, 'kind': 'tasting_reaction', 'score': 90, 'reason': '감탄'}],
+                    'recipes': [{'start_id': 2, 'end_id': 2, 'kind': 'cook', 'priority': 'essential'}],
+                    '_usage': {'input_tokens': 10, 'output_tokens': 5},
+                }
+
+            svc = Service(tmp, fake_llm, lambda: {'backend': 'codex', 'model': 'gpt-5.6-luna'})
+            sample_segs = [
+                {'id': 1, 'start_ms': 1000, 'end_ms': 3000, 'text': '와 진짜 맛있어요!', 'position_ratio': 0.2},
+                {'id': 2, 'start_ms': 4000, 'end_ms': 6000, 'text': '팬에 넣고 볶아주세요.', 'position_ratio': 0.6},
+            ]
+
+            def fake_download_source(_url, directory, _progress):
+                events.append('source_start')
+                directory.mkdir(parents=True, exist_ok=True)
+                target = directory / 'source.mp4'
+                shutil.copy2(self.source_video, target)
+                events.append('source_end')
+                return target
+
+            def fail_light_audio(_url, _directory, _progress):
+                events.append('audio_403')
+                raise RuntimeError('ERROR: unable to download video data: HTTP Error 403: Forbidden')
+
+            with patch('recipe_compressor.service.media.remote_info', return_value={'title': '403 테스트', 'duration': 10}), \
+                 patch('recipe_compressor.service.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}), \
+                 patch('recipe_compressor.service.subtitles.fetch_remote_subtitle', return_value=(sample_segs, 'youtube_auto_json3')), \
+                 patch('recipe_compressor.service.audio.download_light_audio', side_effect=fail_light_audio), \
+                 patch('recipe_compressor.service.media.download', side_effect=fake_download_source):
+                created = svc.create_job('https://www.youtube.com/watch?v=BnC_gXXmqFk', '닭고기덮밥')
+                ready = _wait_for_job(svc, created['id'], lambda j: not j['busy'] and j['status'] in ('ready', 'error'))
+
+            self.assertEqual(ready['status'], 'ready', ready.get('error'))
+            self.assertTrue(ready['video_ready'])
+            self.assertEqual(len(ready['hooks']), 1)
+            self.assertEqual(len(ready['recipes']), 1)
+            # Audio download must be attempted before source download starts (no concurrent yt-dlp downloads)
+            self.assertEqual(events[:2], ['audio_403', 'source_start'])
+
 
 class TestRoutes(unittest.TestCase):
     @classmethod

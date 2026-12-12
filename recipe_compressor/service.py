@@ -299,8 +299,25 @@ class Service:
         self.store.write(ident, state)
         cancel_event = self._new_cancel_event(ident)
 
-        done_event = threading.Event()
+        analysis_thread = threading.Thread(
+            target=self._run_analysis,
+            args=(ident, url, cancel_event),
+            daemon=True,
+        )
+        analysis_thread.start()
+        return self._public(self.store.read(ident))
+
+    def _start_background_source_download(
+        self,
+        ident: str,
+        url: str,
+        cancel_event: threading.Event,
+    ) -> None:
         with self._lock:
+            existing_thread = self._download_threads.get(ident)
+            if existing_thread is not None and existing_thread.is_alive():
+                return
+            done_event = threading.Event()
             self._download_done[ident] = done_event
             dl_thread = threading.Thread(
                 target=self._download_source,
@@ -308,15 +325,7 @@ class Service:
                 daemon=True,
             )
             self._download_threads[ident] = dl_thread
-
-        analysis_thread = threading.Thread(
-            target=self._run_analysis,
-            args=(ident, url, cancel_event),
-            daemon=True,
-        )
         dl_thread.start()
-        analysis_thread.start()
-        return self._public(self.store.read(ident))
 
     def get_job(self, ident: str) -> dict:
         """Return public state view for a single job without internal absolute paths."""
@@ -408,12 +417,22 @@ class Service:
             _check_cancelled(cancel_event, '분석을 취소했습니다.')
             self.store.update(ident, message='분석용 오디오 트랙 다운로드 중...')
             audio_dir = self.store.directory('jobs', ident) / 'audio'
-            audio_path = audio.download_light_audio(
-                url,
-                audio_dir,
-                lambda p: self._safe_update(ident, message=f'오디오 다운로드 중... {p}'.strip()) if p else None,
-            )
-            self.store.update(ident, last_media_use=time.time())
+            try:
+                audio_path = audio.download_light_audio(
+                    url,
+                    audio_dir,
+                    lambda p: self._safe_update(ident, message=f'오디오 다운로드 중... {p}'.strip()) if p else None,
+                )
+                self.store.update(ident, last_media_use=time.time())
+                # Start 1080p source download AFTER light audio finishes to avoid concurrent YouTube 403 throttling.
+                self._start_background_source_download(ident, url, cancel_event)
+            except InterruptedError:
+                raise
+            except Exception:
+                # Fallback: download the full source video once and analyze its audio track directly.
+                _check_cancelled(cancel_event, '분석을 취소했습니다.')
+                self.store.update(ident, message='오디오 단독 다운로드 제한으로 원본 영상에서 오디오 추출 중...')
+                audio_path = self._ensure_source_video(ident, cancel_event)
 
             _check_cancelled(cancel_event, '분석을 취소했습니다.')
             if sub_result is not None:

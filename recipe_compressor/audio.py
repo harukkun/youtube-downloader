@@ -111,6 +111,7 @@ def detect_silences(
         '-nostats',
         '-i',
         str(source),
+        '-vn',
         '-af',
         f'silencedetect=noise={noise_db}dB:d={min_duration}',
         '-f',
