@@ -67,22 +67,51 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
   assert.ok((await page.locator('#rcRecipesList').innerText()).includes('수동 추가 양념 설명'));
   assert.equal(await page.locator('#rcError').isVisible(), false, 'Expected no error after adding manual clip');
 
-  // 4b. Toggle second hook checkbox and adjust 0.1s timing via UI
+  // 4b. Toggle second hook checkbox and adjust 0.1s timing via UI (verifying server round-trip & no overwrite)
   const hookTotalBefore = await page.locator('#rcHookTotal').innerText();
   await page.locator('#rcHooksList .rc-item input[type="checkbox"]').nth(1).check();
   await page.waitForFunction(
     prev => document.getElementById('rcHookTotal').textContent !== prev,
     hookTotalBefore,
   );
+  const hookTotalBeforeTiming = await page.locator('#rcHookTotal').innerText();
   const firstHookEnd = page.locator('#rcHooksList .rc-item').first().locator('input[type="number"]').nth(1);
   const endBefore = Number(await firstHookEnd.inputValue());
   const adjustedEnd = (endBefore + 0.1).toFixed(1);
+  const timingRespPromise = page.waitForResponse(
+    resp => resp.url().includes('/candidates') && resp.request().method() === 'POST' && resp.status() === 200,
+  );
   await firstHookEnd.fill(adjustedEnd);
   await firstHookEnd.dispatchEvent('change');
+  const timingResp = await timingRespPromise;
+  const timingBody = await timingResp.json();
+  assert.equal(Number(timingBody.hooks[0].end).toFixed(1), adjustedEnd);
   await page.waitForFunction(
-    expected => document.querySelector('#rcHooksList .rc-item input[type="number"]:nth-of-type(1)') !== null &&
-      document.querySelectorAll('#rcHooksList .rc-item')[0].querySelectorAll('input[type="number"]')[1].value === expected,
-    adjustedEnd,
+    prev => document.getElementById('rcHookTotal').textContent !== prev,
+    hookTotalBeforeTiming,
+  );
+
+  // 4b-2. Empty timing input must be rejected (never silently coerced to 0)
+  const firstHookStart = page.locator('#rcHooksList .rc-item').first().locator('input[type="number"]').nth(0);
+  const startBefore = await firstHookStart.inputValue();
+  await firstHookStart.fill('');
+  await firstHookStart.dispatchEvent('change');
+  await page.locator('#rcError').waitFor({ state: 'visible' });
+  assert.ok((await page.locator('#rcError').innerText()).includes('모두 입력'));
+  await firstHookStart.fill(startBefore);
+  await firstHookStart.dispatchEvent('change');
+  await page.waitForFunction(() => document.getElementById('rcError').hidden);
+
+  // 4b-3. Edit timing and immediately toggle a checkbox without waiting: timing edit must persist
+  const adjustedEnd2 = (Number(adjustedEnd) + 0.1).toFixed(1);
+  await firstHookEnd.fill(adjustedEnd2);
+  await page.locator('#rcHooksList .rc-item input[type="checkbox"]').nth(1).uncheck();
+  await page.waitForFunction(
+    expected => {
+      const el = document.querySelectorAll('#rcHooksList .rc-item')[0]?.querySelector('.rc-item-time');
+      return el && el.textContent.includes(expected);
+    },
+    adjustedEnd2,
   );
 
   // 4c. Reference recipe re-check preserves manual clip
@@ -95,27 +124,37 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
   });
   assert.ok((await page.locator('#rcRecipesList').innerText()).includes('수동 추가 양념 설명'));
 
-  // 5. Submit selected clips -> MP4 links, ZIP link, draft JSON link, and CapCut open button
+  // 5. Edit #rcProjectTitle and immediately click #rcSubmit (blur + click race must not cause 400 error)
+  await page.locator('#rcProjectTitle').fill('참치 무조림 최종');
   await page.locator('#rcSubmit').click();
   await page.locator('#rcResults a[href*="/clips/"]').first().waitFor({ state: 'visible', timeout: 30000 });
   await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
   await page.locator('#rcResults a[href*="/draft"]').waitFor({ state: 'visible' });
   await page.locator('#rcOpenCapcut').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#rcError').isVisible(), false, 'Expected no 400 error after title edit + immediate submit');
 
   // Clicking CapCut open button displays returned project name message
   await page.locator('#rcOpenCapcut').click();
   await page.waitForFunction(() => {
     const el = document.getElementById('rcCapcutStatus');
-    return el && el.textContent.includes('참치 무조림 테스트');
+    return el && el.textContent.includes('참치 무조림 최종');
   });
 
-  // 6. Reload restores the active job from localStorage
+  // 6. Reload (?job= param) AND fresh navigation without ?job= (localStorage) both restore the active job
   await page.reload();
   await page.waitForFunction(
     expected => document.querySelectorAll('#rcRecipesList .rc-item').length === expected,
     recipeCountBefore + 1,
   );
-  assert.equal(await page.locator('#rcProjectTitle').inputValue(), '참치 무조림 테스트');
+  assert.equal(await page.locator('#rcProjectTitle').inputValue(), '참치 무조림 최종');
+  await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
+
+  await page.goto(`${base}/recipe-compressor`);
+  await page.waitForFunction(
+    expected => document.querySelectorAll('#rcRecipesList .rc-item').length === expected,
+    recipeCountBefore + 1,
+  );
+  assert.equal(await page.locator('#rcProjectTitle').inputValue(), '참치 무조림 최종');
   await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
 
   // 7. Mobile viewport (390px) has zero horizontal overflow

@@ -57,7 +57,8 @@
   let capcutMessage = '';
   let capcutIsError = false;
   let lastServerError = '';
-  let pendingTimingSave = Promise.resolve();
+  let mutationQueue = Promise.resolve();
+  let busyTransitioning = false;
   const timeDrafts = new Map();
 
   function el(tag, text, className) {
@@ -269,26 +270,85 @@
         : '선택한 클립 추출 + 캡컷 생성';
   }
 
-  async function saveCandidateList(group, items) {
-    if (!state) return;
-    const payload = group === 'hook' ? { hooks: items } : { recipes: items };
+  function enqueueMutation(fn) {
+    const task = mutationQueue.catch(() => {}).then(fn);
+    mutationQueue = task;
+    return task;
+  }
+
+  function parseDraftRange(draft) {
+    const rawStart = String(draft?.start ?? '').trim();
+    const rawEnd = String(draft?.end ?? '').trim();
+    if (!rawStart || !rawEnd) {
+      throw new Error('클립 시작·종료 시간을 모두 입력해주세요.');
+    }
+    const start = Number(rawStart);
+    const end = Number(rawEnd);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
+      throw new Error('클립 시작·종료 시간은 0 이상이며 시작 < 종료여야 합니다.');
+    }
+    return { start, end };
+  }
+
+  async function _flushTimeDraftsUnlocked(excludeKey = '') {
+    if (!state || state.busy || timeDrafts.size === 0) return;
+    const hookDrafts = new Map();
+    const recipeDrafts = new Map();
+    const flushedEntries = [];
+    for (const [key, draft] of timeDrafts.entries()) {
+      if (key === excludeKey) continue;
+      const [group, id] = key.split(':');
+      const range = parseDraftRange(draft);
+      if (group === 'hook') hookDrafts.set(id, range);
+      else if (group === 'recipe') recipeDrafts.set(id, range);
+      flushedEntries.push([key, draft]);
+    }
+    if (!flushedEntries.length) return;
+    const payload = {};
+    if (hookDrafts.size) {
+      payload.hooks = state.hooks.map(item =>
+        hookDrafts.has(item.id) ? { ...item, ...hookDrafts.get(item.id) } : item,
+      );
+    }
+    if (recipeDrafts.size) {
+      payload.recipes = state.recipes.map(item =>
+        recipeDrafts.has(item.id) ? { ...item, ...recipeDrafts.get(item.id) } : item,
+      );
+    }
     const next = await api(`/jobs/${state.id}/candidates`, 'POST', payload);
+    for (const [key, draft] of flushedEntries) {
+      if (timeDrafts.get(key) === draft) timeDrafts.delete(key);
+    }
+    hooksSignature = '';
+    recipesSignature = '';
     apply(next);
   }
 
+  function updateCandidateItem(group, id, updater, { deleting = false } = {}) {
+    return enqueueMutation(async () => {
+      if (!state || state.busy || busyTransitioning) return;
+      const key = draftKey(group, id);
+      if (deleting) {
+        timeDrafts.delete(key);
+      }
+      await _flushTimeDraftsUnlocked(deleting ? key : '');
+      if (!state || state.busy || busyTransitioning) return;
+      const list = group === 'hook' ? state.hooks : state.recipes;
+      const updated = list.map(item => (item.id === id ? updater(item) : item));
+      const payload = group === 'hook' ? { hooks: updated } : { recipes: updated };
+      const next = await api(`/jobs/${state.id}/candidates`, 'POST', payload);
+      apply(next);
+    });
+  }
+
   function saveCandidateTiming(group, id) {
-    const task = pendingTimingSave.catch(() => {}).then(async () => {
-      if (!state) return;
+    return enqueueMutation(async () => {
+      if (!state || state.busy || busyTransitioning) return;
       const key = draftKey(group, id);
       const draft = timeDrafts.get(key);
       if (!draft) return;
 
-      const start = Number(draft.start);
-      const end = Number(draft.end);
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-        throw new Error('클립 시작·종료 시간은 0 이상이며 시작 < 종료여야 합니다.');
-      }
-
+      const { start, end } = parseDraftRange(draft);
       const list = group === 'hook' ? state.hooks : state.recipes;
       const updated = list.map(item =>
         item.id === id ? { ...item, start, end } : item,
@@ -303,41 +363,10 @@
       recipesSignature = '';
       apply(next);
     });
-    pendingTimingSave = task;
-    return task;
   }
 
-  async function flushTimeDrafts() {
-    await pendingTimingSave.catch(() => {});
-    if (!state || timeDrafts.size === 0) return;
-    const hookDrafts = new Map();
-    const recipeDrafts = new Map();
-    for (const [key, draft] of timeDrafts.entries()) {
-      const [group, id] = key.split(':');
-      const start = Number(draft.start);
-      const end = Number(draft.end);
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-        throw new Error('클립 시작·종료 시간은 0 이상이며 시작 < 종료여야 합니다.');
-      }
-      if (group === 'hook') hookDrafts.set(id, { start, end });
-      else if (group === 'recipe') recipeDrafts.set(id, { start, end });
-    }
-    const payload = {};
-    if (hookDrafts.size) {
-      payload.hooks = state.hooks.map(item =>
-        hookDrafts.has(item.id) ? { ...item, ...hookDrafts.get(item.id) } : item,
-      );
-    }
-    if (recipeDrafts.size) {
-      payload.recipes = state.recipes.map(item =>
-        recipeDrafts.has(item.id) ? { ...item, ...recipeDrafts.get(item.id) } : item,
-      );
-    }
-    const next = await api(`/jobs/${state.id}/candidates`, 'POST', payload);
-    timeDrafts.clear();
-    hooksSignature = '';
-    recipesSignature = '';
-    apply(next);
+  function flushTimeDrafts() {
+    return enqueueMutation(() => _flushTimeDraftsUnlocked());
   }
 
   function renderCandidateList(targetId, group, items, busy) {
@@ -363,12 +392,9 @@
       checkbox.checked = Boolean(item.selected);
       checkbox.disabled = busy;
       checkbox.setAttribute('aria-label', `${item.text || item.id} 선택`);
-      checkbox.onchange = action(async () => {
-        const list = group === 'hook' ? state.hooks : state.recipes;
-        const updated = list.map(c =>
-          c.id === item.id ? { ...c, selected: checkbox.checked } : c,
-        );
-        await saveCandidateList(group, updated);
+      checkbox.onchange = action(() => {
+        const checked = checkbox.checked;
+        return updateCandidateItem(group, item.id, c => ({ ...c, selected: checked }));
       });
 
       const main = el('div', undefined, 'rc-item-main');
@@ -442,8 +468,14 @@
       };
       startInput.oninput = syncDraft;
       endInput.oninput = syncDraft;
-      startInput.onchange = action(() => saveCandidateTiming(group, item.id));
-      endInput.onchange = action(() => saveCandidateTiming(group, item.id));
+      startInput.onchange = action(() => {
+        syncDraft();
+        return saveCandidateTiming(group, item.id);
+      });
+      endInput.onchange = action(() => {
+        syncDraft();
+        return saveCandidateTiming(group, item.id);
+      });
 
       const startLabel = el('label', '시작 (초)');
       startLabel.append(startInput);
@@ -470,14 +502,9 @@
         const delBtn = el('button', '삭제', 'ghost');
         delBtn.type = 'button';
         delBtn.disabled = busy;
-        delBtn.onclick = action(async () => {
-          const list = group === 'hook' ? state.hooks : state.recipes;
-          const updated = list.map(c =>
-            c.id === item.id ? { ...c, deleted: true } : c,
-          );
-          timeDrafts.delete(key);
-          await saveCandidateList(group, updated);
-        });
+        delBtn.onclick = action(() =>
+          updateCandidateItem(group, item.id, c => ({ ...c, deleted: true }), { deleting: true }),
+        );
         controls.append(delBtn);
       }
 
@@ -813,27 +840,30 @@
     }
   }
 
-  async function addManual(group) {
-    if (!state) return;
-    const rawStart = $('rcManualStart').value.trim();
-    const rawEnd = $('rcManualEnd').value.trim();
-    if (!rawStart || !rawEnd) {
-      throw new Error('직접 추가할 시작·종료 시간을 모두 입력해주세요.');
-    }
-    const startVal = Number(rawStart);
-    const endVal = Number(rawEnd);
-    if (!Number.isFinite(startVal) || !Number.isFinite(endVal) || startVal < 0 || endVal <= startVal) {
-      throw new Error('직접 추가할 시작·종료 시간을 올바르게 입력해주세요 (시작 < 종료).');
-    }
-    const text = $('rcManualText').value.trim();
-    const next = await api(`/jobs/${state.id}/manual-clip`, 'POST', {
-      group,
-      start: startVal,
-      end: endVal,
-      text,
+  function addManual(group) {
+    return enqueueMutation(async () => {
+      if (!state || state.busy || busyTransitioning) return;
+      await _flushTimeDraftsUnlocked();
+      const rawStart = $('rcManualStart').value.trim();
+      const rawEnd = $('rcManualEnd').value.trim();
+      if (!rawStart || !rawEnd) {
+        throw new Error('직접 추가할 시작·종료 시간을 모두 입력해주세요.');
+      }
+      const startVal = Number(rawStart);
+      const endVal = Number(rawEnd);
+      if (!Number.isFinite(startVal) || !Number.isFinite(endVal) || startVal < 0 || endVal <= startVal) {
+        throw new Error('직접 추가할 시작·종료 시간을 올바르게 입력해주세요 (시작 < 종료).');
+      }
+      const text = $('rcManualText').value.trim();
+      const next = await api(`/jobs/${state.id}/manual-clip`, 'POST', {
+        group,
+        start: startVal,
+        end: endVal,
+        text,
+      });
+      $('rcManualText').value = '';
+      apply(next);
     });
-    $('rcManualText').value = '';
-    apply(next);
   }
 
   // Event wiring
@@ -858,14 +888,14 @@
     titleDirty = true;
   });
 
-  $('rcProjectTitle').addEventListener('change', action(async () => {
-    if (!state || state.busy) return;
+  $('rcProjectTitle').addEventListener('change', action(() => enqueueMutation(async () => {
+    if (!state || state.busy || busyTransitioning) return;
     const next = await api(`/jobs/${state.id}/candidates`, 'POST', {
       project_title: $('rcProjectTitle').value.trim(),
     });
     titleDirty = false;
     apply(next);
-  }));
+  })));
 
   $('rcCancel').addEventListener('click', action(async () => {
     if (!state) return;
@@ -879,15 +909,20 @@
     refDirty = true;
   });
 
-  $('rcRefRecheck').addEventListener('click', action(async () => {
-    if (!state) return;
-    await flushTimeDrafts();
-    const next = await api(`/jobs/${state.id}/reference`, 'POST', {
-      reference_text: $('rcRefText').value,
-    });
-    refDirty = false;
-    apply(next);
-  }));
+  $('rcRefRecheck').addEventListener('click', action(() => enqueueMutation(async () => {
+    if (!state || state.busy || busyTransitioning) return;
+    busyTransitioning = true;
+    try {
+      await _flushTimeDraftsUnlocked();
+      const next = await api(`/jobs/${state.id}/reference`, 'POST', {
+        reference_text: $('rcRefText').value,
+      });
+      refDirty = false;
+      apply(next);
+    } finally {
+      busyTransitioning = false;
+    }
+  })));
 
   $('rcMarkStart').addEventListener('click', () => {
     $('rcManualStart').value = ($('rcPlayer').currentTime || 0).toFixed(1);
@@ -900,16 +935,21 @@
   $('rcAddHook').addEventListener('click', action(() => addManual('hook')));
   $('rcAddRecipe').addEventListener('click', action(() => addManual('recipe')));
 
-  $('rcSubmit').addEventListener('click', action(async () => {
-    if (!state) return;
-    await flushTimeDrafts();
-    const projectTitle = $('rcProjectTitle').value.trim();
-    const next = await api(`/jobs/${state.id}/export`, 'POST', {
-      project_title: projectTitle || undefined,
-    });
-    titleDirty = false;
-    apply(next);
-  }));
+  $('rcSubmit').addEventListener('click', action(() => enqueueMutation(async () => {
+    if (!state || state.busy || busyTransitioning) return;
+    busyTransitioning = true;
+    try {
+      await _flushTimeDraftsUnlocked();
+      const projectTitle = $('rcProjectTitle').value.trim();
+      const next = await api(`/jobs/${state.id}/export`, 'POST', {
+        project_title: projectTitle || undefined,
+      });
+      titleDirty = false;
+      apply(next);
+    } finally {
+      busyTransitioning = false;
+    }
+  })));
 
   $('rcHistory').addEventListener('change', action(async () => {
     const id = $('rcHistory').value;
