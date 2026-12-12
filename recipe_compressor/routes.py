@@ -1,0 +1,182 @@
+"""HTTP routes and same-origin POST guard for the recipe compressor workflow."""
+import mimetypes
+import os
+import subprocess
+import threading
+import time
+from functools import wraps
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from flask import Blueprint, current_app, jsonify, render_template, request, send_file
+
+from .service import Service
+from .store import valid_id
+
+
+def install(app, llm, settings_fn):
+    """Register the recipe compressor blueprint on the Flask application."""
+    bp = Blueprint('recipe_compressor', __name__)
+    services: dict[str, Service] = {}
+    last_cleanups: dict[str, float] = {}
+    lock = threading.Lock()
+
+    def service() -> Service:
+        root = str(
+            current_app.config.get('RECIPE_COMPRESSOR_DATA_DIR')
+            or os.environ.get('RECIPE_COMPRESSOR_DATA_DIR')
+            or Path.home() / '.youtube-downloader' / 'recipe-compressor'
+        )
+        now = time.time()
+        should_cleanup = False
+        with lock:
+            if root not in services:
+                services[root] = Service(root, llm, settings_fn)
+                last_cleanups[root] = now
+            elif now - last_cleanups.get(root, 0.0) > 3600:
+                last_cleanups[root] = now
+                should_cleanup = True
+            svc = services[root]
+        if should_cleanup:
+            svc.store.cleanup()
+        return svc
+
+    @bp.before_request
+    def same_origin():
+        if request.method == 'POST':
+            origin = request.headers.get('Origin')
+            if (
+                (origin and urlsplit(origin).netloc != request.host)
+                or request.headers.get('Sec-Fetch-Site') == 'cross-site'
+            ):
+                return jsonify(error='앱 페이지에서 다시 시도해주세요.'), 403
+
+    def guarded(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except FileNotFoundError as exc:
+                return jsonify(error=str(exc)), 404
+            except (ValueError, TypeError, KeyError) as exc:
+                return jsonify(error=str(exc)), 400
+            except subprocess.TimeoutExpired:
+                return jsonify(
+                    error='캡컷 실행 응답이 늦습니다. 캡컷을 직접 실행한 뒤 다시 시도해주세요.'
+                ), 504
+            except OSError as exc:
+                return jsonify(error='파일 접근 또는 프로그램 실행에 실패했습니다: ' + str(exc)), 400
+
+        return wrapper
+
+    def body(required: bool = True) -> dict:
+        data = request.get_json(silent=True)
+        if data is None and not required and not request.get_data(cache=True):
+            return {}
+        if not isinstance(data, dict):
+            raise ValueError('올바른 요청 데이터가 필요합니다.')
+        return data
+
+    @bp.get('/recipe-compressor')
+    def page():
+        return render_template('recipe_compressor.html')
+
+    @bp.get('/api/recipe-compressor/jobs')
+    @guarded
+    def list_jobs():
+        return jsonify(jobs=service().list_jobs())
+
+    @bp.post('/api/recipe-compressor/jobs')
+    @guarded
+    def create_job():
+        data = body()
+        state = service().create_job(data.get('url', ''), data.get('project_title', ''))
+        return jsonify(state), 202
+
+    @bp.get('/api/recipe-compressor/jobs/<ident>')
+    @guarded
+    def get_job(ident):
+        return jsonify(service().get_job(valid_id(ident)))
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/cancel')
+    @guarded
+    def cancel_job(ident):
+        service().cancel(valid_id(ident))
+        return jsonify(ok=True)
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/candidates')
+    @guarded
+    def update_candidates(ident):
+        data = body()
+        state = service().update_candidates(
+            valid_id(ident),
+            hooks=data.get('hooks'),
+            recipes=data.get('recipes'),
+            project_title=data.get('project_title'),
+        )
+        return jsonify(state)
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/manual-clip')
+    @guarded
+    def add_manual_clip(ident):
+        data = body()
+        state = service().add_manual_clip(
+            valid_id(ident),
+            data.get('group', ''),
+            data.get('start'),
+            data.get('end'),
+            text=data.get('text', ''),
+        )
+        return jsonify(state)
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/reference')
+    @guarded
+    def update_reference(ident):
+        data = body()
+        ref_text = data.get('reference_text', '')
+        if ref_text is None:
+            ref_text = ''
+        if not isinstance(ref_text, str):
+            raise ValueError('참고 레시피 텍스트 형식이 올바르지 않습니다.')
+        state = service().update_reference_and_recheck(valid_id(ident), ref_text)
+        return jsonify(state), 202
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/export')
+    @guarded
+    def export_job(ident):
+        data = body(required=False)
+        state = service().start_export(valid_id(ident), project_title=data.get('project_title'))
+        return jsonify(state), 202
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/open-capcut')
+    @guarded
+    def open_capcut(ident):
+        result = service().open_capcut(valid_id(ident))
+        return jsonify(ok=True, **result)
+
+    @bp.get('/api/recipe-compressor/jobs/<ident>/video')
+    @guarded
+    def stream_video(ident):
+        path = service().source_video_path(valid_id(ident))
+        mimetype = mimetypes.guess_type(path.name)[0] or 'video/mp4'
+        return send_file(path, mimetype=mimetype, conditional=True)
+
+    @bp.get('/api/recipe-compressor/jobs/<ident>/clips/<filename>')
+    @guarded
+    def download_clip(ident, filename):
+        path = service().clip_file_path(valid_id(ident), filename)
+        return send_file(path, as_attachment=True, download_name=path.name)
+
+    @bp.get('/api/recipe-compressor/jobs/<ident>/zip')
+    @guarded
+    def download_zip(ident):
+        path = service().zip_file_path(valid_id(ident))
+        return send_file(path, as_attachment=True, download_name='clips.zip')
+
+    @bp.get('/api/recipe-compressor/jobs/<ident>/draft')
+    @guarded
+    def download_draft(ident):
+        path = service().draft_json_path(valid_id(ident))
+        return send_file(path, as_attachment=True, download_name='draft_content.json')
+
+    app.register_blueprint(bp)

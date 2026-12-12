@@ -1589,5 +1589,262 @@ class TestService(unittest.TestCase):
                 self.assertEqual(after_cancel['message'], ready_msg)
 
 
+class TestRoutes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+
+        cls._temp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._temp.name)
+        cls.source_video = cls.root / 'source_16x9.mp4'
+        cls.light_audio = cls.root / 'light_audio.wav'
+
+        audio_filter = (
+            'anullsrc=r=16000:cl=mono:d=1[a0];'
+            'aevalsrc=0.12*sin(2*PI*440*t):s=16000:d=2[a1];'
+            'anullsrc=r=16000:cl=mono:d=1[a2];'
+            'aevalsrc=0.45*sin(2*PI*440*t):s=16000:d=2[a3];'
+            'anullsrc=r=16000:cl=mono:d=1[a4];'
+            'aevalsrc=0.15*sin(2*PI*440*t):s=16000:d=2[a5];'
+            'anullsrc=r=16000:cl=mono:d=1[a6];'
+            'aevalsrc=0.15*sin(2*PI*440*t):s=16000:d=2[a7];'
+            '[a0][a1][a2][a3][a4][a5][a6][a7]concat=n=8:v=0:a=1[aout]'
+        )
+        subprocess.run(
+            [
+                'ffmpeg', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=12',
+                '-filter_complex', audio_filter,
+                '-map', '0:v', '-map', '[aout]',
+                '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac',
+                str(cls.source_video),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                'ffmpeg', '-v', 'error', '-y',
+                '-i', str(cls.source_video),
+                '-vn', '-ac', '1', '-ar', '16000',
+                str(cls.light_audio),
+            ],
+            check=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._temp.cleanup()
+
+    def setUp(self):
+        import app as app_module
+
+        self.app_module = app_module
+        self.app = app_module.app
+        self.temp = tempfile.TemporaryDirectory()
+        self._had_data_dir = 'RECIPE_COMPRESSOR_DATA_DIR' in self.app.config
+        self._prev_data_dir = self.app.config.get('RECIPE_COMPRESSOR_DATA_DIR')
+        self._had_testing = 'TESTING' in self.app.config
+        self._prev_testing = self.app.config.get('TESTING')
+        self.app.config.update(TESTING=True, RECIPE_COMPRESSOR_DATA_DIR=self.temp.name)
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        if self._had_data_dir:
+            self.app.config['RECIPE_COMPRESSOR_DATA_DIR'] = self._prev_data_dir
+        else:
+            self.app.config.pop('RECIPE_COMPRESSOR_DATA_DIR', None)
+        if self._had_testing:
+            self.app.config['TESTING'] = self._prev_testing
+        else:
+            self.app.config.pop('TESTING', None)
+        self.temp.cleanup()
+
+    def _poll_job(self, job_id: str, predicate, timeout: float = 15.0) -> dict:
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}')
+            self.assertEqual(res.status_code, 200)
+            last = res.get_json()
+            if predicate(last):
+                return last
+            time.sleep(0.05)
+        raise AssertionError(f'Timed out polling {job_id}: {last}')
+
+    def test_page_and_global_nav_links(self):
+        page_res = self.client.get('/recipe-compressor')
+        self.assertEqual(page_res.status_code, 200)
+        self.assertIn('레시피 압축', page_res.get_data(as_text=True))
+
+        for path in ('/', '/edit-helper', '/auto-edit', '/helper', '/upload-process', '/shorts', '/references'):
+            res = self.client.get(path)
+            self.assertEqual(res.status_code, 200, f'Expected 200 for {path}')
+            html = res.get_data(as_text=True)
+            self.assertIn('href="/recipe-compressor"', html, f'Missing nav link in {path}')
+
+    def test_cross_origin_post_rejected(self):
+        res = self.client.post(
+            '/api/recipe-compressor/jobs',
+            json={'url': 'https://youtu.be/dQw4w9WgXcQ'},
+            headers={'Origin': 'https://evil.example'},
+        )
+        self.assertEqual(res.status_code, 403)
+
+        sec_res = self.client.post(
+            '/api/recipe-compressor/jobs',
+            json={'url': 'https://youtu.be/dQw4w9WgXcQ'},
+            headers={'Sec-Fetch-Site': 'cross-site'},
+        )
+        self.assertEqual(sec_res.status_code, 403)
+
+    def test_api_create_curate_export_and_download(self):
+        import shutil
+        import zipfile
+        import io
+
+        segments = [
+            {'id': 1, 'start_ms': 1000, 'end_ms': 3000, 'text': '무를 큼직하게 썰어주세요.', 'position_ratio': 0.1667},
+            {'id': 2, 'start_ms': 4000, 'end_ms': 6000, 'text': '와 이 국물 맛이 진짜 미쳤어요!', 'position_ratio': 0.4167},
+            {'id': 3, 'start_ms': 7000, 'end_ms': 9000, 'text': '참치캔과 간장 두 큰술을 넣고 끓입니다.', 'position_ratio': 0.6667},
+            {'id': 4, 'start_ms': 10000, 'end_ms': 12000, 'text': '대파를 올려 마무리해주세요.', 'position_ratio': 0.9167},
+        ]
+
+        def fake_llm(_system, _prompt, schema, _backend, _model):
+            if 'hooks' in schema['properties']:
+                return {
+                    'hooks': [
+                        {'start_id': 2, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 94, 'reason': '생생한 국물 감탄'},
+                    ],
+                    'recipes': [
+                        {'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential'},
+                        {'start_id': 3, 'end_id': 3, 'kind': 'cook', 'priority': 'essential'},
+                    ],
+                    '_usage': {'input_tokens': 80, 'output_tokens': 30},
+                }
+            return {
+                'recovered': [{'start_id': 4, 'end_id': 4, 'kind': 'finish'}],
+                'missing_items': [{'item': '고춧가루 1T', 'reason': '자막에서 언급되지 않음'}],
+                '_usage': {'input_tokens': 40, 'output_tokens': 20},
+            }
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        def fake_light_audio(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'audio.wav'
+            shutil.copy2(self.light_audio, dst)
+            return dst
+
+        self.assertEqual(self.client.get('/api/recipe-compressor/jobs').get_json(), {'jobs': []})
+        self.assertEqual(self.client.get('/api/recipe-compressor/jobs/not-a-valid-id').status_code, 400)
+        self.assertEqual(self.client.get(f'/api/recipe-compressor/jobs/{"0" * 32}').status_code, 404)
+
+        with (
+            patch('app.llm_structured', side_effect=fake_llm),
+            patch('hooks.media.remote_info', return_value={'title': '참치 무조림 원본', 'duration': 12.0, 'description': ''}),
+            patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=(segments, 'youtube_manual_json3')),
+            patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}),
+            patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+            patch('hooks.media.download', side_effect=fake_download),
+            patch('auto_edit.capcut.launch', return_value={'opened': False, 'project_name': '참치 무조림 · 12345678', 'message': '캡컷에 등록됨'}) as mock_launch,
+        ):
+            create_res = self.client.post(
+                '/api/recipe-compressor/jobs',
+                json={'url': 'https://youtu.be/dQw4w9WgXcQ', 'project_title': '참치 무조림'},
+            )
+            self.assertEqual(create_res.status_code, 202)
+            created = create_res.get_json()
+            job_id = created['id']
+            self.assertEqual(created['project_title'], '참치 무조림')
+
+            ready = self._poll_job(job_id, lambda j: not j['busy'] and j['status'] == 'ready' and j['video_ready'])
+            self.assertEqual(len(ready['hooks']), 1)
+            self.assertEqual(len(ready['recipes']), 2)
+
+            list_res = self.client.get('/api/recipe-compressor/jobs')
+            self.assertEqual(list_res.status_code, 200)
+            self.assertEqual(len(list_res.get_json()['jobs']), 1)
+
+            video_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/video')
+            self.assertEqual(video_res.status_code, 200)
+            video_res.close()
+
+            manual_res = self.client.post(
+                f'/api/recipe-compressor/jobs/{job_id}/manual-clip',
+                json={'group': 'recipe', 'start': 5.0, 'end': 6.5, 'text': '직접 추가 구간'},
+            )
+            self.assertEqual(manual_res.status_code, 200)
+            manual_state = manual_res.get_json()
+            self.assertEqual(len(manual_state['recipes']), 3)
+
+            cand_res = self.client.post(
+                f'/api/recipe-compressor/jobs/{job_id}/candidates',
+                json={'project_title': '참치 무조림 수정'},
+            )
+            self.assertEqual(cand_res.status_code, 200)
+            self.assertEqual(cand_res.get_json()['project_title'], '참치 무조림 수정')
+
+            ref_res = self.client.post(
+                f'/api/recipe-compressor/jobs/{job_id}/reference',
+                json={'reference_text': '무, 참치캔, 대파, 고춧가루 1T'},
+            )
+            self.assertEqual(ref_res.status_code, 202)
+            rechecked = self._poll_job(job_id, lambda j: not j['busy'] and j['status'] == 'ready')
+            self.assertEqual(len(rechecked['missing_items']), 1)
+
+            export_res = self.client.post(
+                f'/api/recipe-compressor/jobs/{job_id}/export',
+                json={},
+            )
+            self.assertEqual(export_res.status_code, 202)
+            exported = self._poll_job(job_id, lambda j: not j['busy'] and j['status'] == 'exported')
+            self.assertTrue(exported['capcut_ready'])
+
+            zip_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/zip')
+            self.assertEqual(zip_res.status_code, 200)
+            zip_bytes = zip_res.data
+            zip_res.close()
+            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+                self.assertIn('manifest.json', zf.namelist())
+
+            draft_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/draft')
+            self.assertEqual(draft_res.status_code, 200)
+            draft_json = json.loads(draft_res.data.decode('utf-8'))
+            draft_res.close()
+            self.assertIn('id', draft_json)
+
+            clip_name = exported['export']['clips'][0]['filename']
+            clip_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/clips/{clip_name}')
+            self.assertEqual(clip_res.status_code, 200)
+            clip_res.close()
+
+            bad_clip_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/clips/..%2Fmanifest.json')
+            self.assertIn(bad_clip_res.status_code, (400, 404))
+
+            capcut_res = self.client.post(f'/api/recipe-compressor/jobs/{job_id}/open-capcut')
+            self.assertEqual(capcut_res.status_code, 200)
+            capcut_body = capcut_res.get_json()
+            self.assertTrue(capcut_body['ok'])
+            self.assertEqual(capcut_body['project_name'], '참치 무조림 · 12345678')
+            mock_launch.assert_called_once()
+
+            cancel_res = self.client.post(f'/api/recipe-compressor/jobs/{job_id}/cancel')
+            self.assertEqual(cancel_res.status_code, 200)
+            self.assertEqual(cancel_res.get_json(), {'ok': True})
+
+    def test_edit_helper_regression_untouched(self):
+        res = self.client.get('/edit-helper')
+        self.assertEqual(res.status_code, 200)
+        html = res.get_data(as_text=True)
+        self.assertIn('후킹 클립', html)
+        self.assertIn('조리 대사 추출', html)
+
+
+
 
 

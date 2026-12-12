@@ -2855,6 +2855,13 @@ install_cooking_audio(app)
 from auto_edit.routes import install as install_auto_edit
 install_auto_edit(app)
 
+from recipe_compressor.routes import install as install_recipe_compressor
+install_recipe_compressor(
+    app,
+    lambda *args: llm_structured(*args),
+    lambda: {k: get_recipe_settings()[k] for k in ("backend", "model")},
+)
+
 from subtitle_review.routes import install as install_subtitle_review
 install_subtitle_review(app, globals())
 
