@@ -492,3 +492,422 @@ class TestAudio(unittest.TestCase):
             self.assertEqual(downloaded.name, 'audio.m4a')
             self.assertEqual(captured_opts['format'], 'bestaudio[ext=m4a]/bestaudio')
             self.assertEqual(progress_calls, ['50.0%'])
+
+
+def _make_segments(count: int, step_ms: int = 4000, energies: dict[int, str] | None = None) -> list[dict]:
+    total_ms = count * step_ms
+    energies = energies or {}
+    segments = []
+    for idx in range(1, count + 1):
+        start_ms = (idx - 1) * step_ms
+        end_ms = idx * step_ms
+        seg = {
+            'id': idx,
+            'start_ms': start_ms,
+            'end_ms': end_ms,
+            'text': f'조리 단계 {idx} 설명입니다.',
+            'position_ratio': round(((start_ms + end_ms) / 2.0) / total_ms, 4),
+            'rms_db': -18.0,
+            'silence_before_s': 0.2,
+            'silence_after_s': 0.2,
+        }
+        if idx in energies:
+            seg['energy'] = energies[idx]
+        elif idx != 1:
+            seg['energy'] = 'normal'
+        # Intentionally omit 'energy' on idx == 1 when not specified to verify default 'normal'
+        segments.append(seg)
+    return segments
+
+
+class TestAnalysis(unittest.TestCase):
+    def test_analyze_video_extracts_hooks_recipes_and_caches(self):
+        from recipe_compressor.analysis import (
+            HOOK_KINDS,
+            RECIPE_KINDS,
+            RECIPE_MAX_SECONDS,
+            VERSION,
+            analyze_video,
+        )
+
+        self.assertEqual(VERSION, 1)
+        self.assertEqual(HOOK_KINDS, ('tasting_reaction', 'emotion_curiosity', 'promise_recommendation'))
+        self.assertEqual(RECIPE_KINDS, ('ingredient', 'prep', 'cook', 'heat_time', 'tip', 'finish'))
+        self.assertEqual(RECIPE_MAX_SECONDS, 180.0)
+
+        segments = _make_segments(8, step_ms=3000, energies={2: 'peak', 5: 'high'})
+        settings = {'backend': 'test', 'model': 'test-model'}
+        llm_calls = []
+
+        def fake_llm(system, prompt, schema, backend, model):
+            llm_calls.append((system, prompt, schema, backend, model))
+            return {
+                'hooks': [
+                    # Lower score, disjoint
+                    {'start_id': 5, 'end_id': 6, 'kind': 'promise_recommendation', 'score': 78, 'reason': '강한 추천 멘트'},
+                    # Higher score
+                    {'start_id': 2, 'end_id': 3, 'kind': 'tasting_reaction', 'score': 95, 'reason': '시식 감탄'},
+                    # Overlapping with (2, 3) and lower score -> should be deduplicated
+                    {'start_id': 3, 'end_id': 4, 'kind': 'emotion_curiosity', 'score': 82, 'reason': '중복 구간'},
+                ],
+                'recipes': [
+                    # Intentionally out of chronological order
+                    {'start_id': 7, 'end_id': 8, 'kind': 'finish', 'priority': 'helpful'},
+                    {'start_id': 1, 'end_id': 1, 'kind': 'ingredient', 'priority': 'essential'},
+                    {'start_id': 4, 'end_id': 5, 'kind': 'cook', 'priority': 'essential'},
+                ],
+                '_usage': {'input_tokens': 120, 'output_tokens': 45},
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / 'cache'
+            notifications = []
+            res1 = analyze_video(
+                segments,
+                settings,
+                reference_text='',
+                cache_dir=cache_dir,
+                llm=fake_llm,
+                notify=lambda msg, usage: notifications.append((msg, dict(usage))),
+            )
+
+            self.assertEqual(len(llm_calls), 1)
+            system_prompt, user_prompt, _schema, backend, model = llm_calls[0]
+            self.assertEqual(backend, 'test')
+            self.assertEqual(model, 'test-model')
+            self.assertIn('도구', system_prompt)
+            self.assertIn('무시', system_prompt)
+            payload = json.loads(user_prompt)
+            first_seg = payload['segments'][0]
+            for key in ('id', 'start_s', 'end_s', 'dur_s', 'pos', 'energy', 'text'):
+                self.assertIn(key, first_seg)
+            self.assertEqual(first_seg['energy'], 'normal')
+
+            # Hooks sorted by score desc, overlapping duplicate removed, energy derived from segments
+            self.assertEqual([(h['start_id'], h['end_id'], h['score'], h['energy']) for h in res1['hooks']], [
+                (2, 3, 95, 'peak'),
+                (5, 6, 78, 'high'),
+            ])
+            # Recipes sorted chronologically with recovered_from_reference=False
+            self.assertEqual([(r['start_id'], r['end_id'], r['kind'], r['priority'], r['recovered_from_reference']) for r in res1['recipes']], [
+                (1, 1, 'ingredient', 'essential', False),
+                (4, 5, 'cook', 'essential', False),
+                (7, 8, 'finish', 'helpful', False),
+            ])
+            self.assertEqual(res1['missing_items'], [])
+            self.assertEqual(res1['usage']['calls'], 1)
+            self.assertEqual(res1['usage']['cache_hits'], 0)
+            self.assertEqual(res1['usage']['input_tokens'], 120)
+            self.assertEqual(res1['usage']['output_tokens'], 45)
+            self.assertTrue(res1['usage']['tokens_available'])
+            self.assertTrue(notifications)
+
+            # Second call hits disk cache with zero LLM calls
+            res2 = analyze_video(
+                segments,
+                settings,
+                reference_text='',
+                cache_dir=cache_dir,
+                llm=fake_llm,
+                notify=lambda _msg, _usage: None,
+            )
+            self.assertEqual(len(llm_calls), 1)
+            self.assertEqual(res2['hooks'], res1['hooks'])
+            self.assertEqual(res2['recipes'], res1['recipes'])
+            self.assertEqual(res2['usage']['calls'], 0)
+            self.assertGreater(res2['usage']['cache_hits'], 0)
+
+    def test_recipe_compression_enforces_180s_budget(self):
+        from recipe_compressor.analysis import RECIPE_MAX_SECONDS, analyze_video
+
+        # 60 segments totaling 260s: 40 segments of 4s (160s) + 20 segments of 5s (100s) = 260s
+        segments = []
+        cursor_ms = 0
+        for idx in range(1, 61):
+            dur_ms = 4000 if idx <= 40 else 5000
+            segments.append({
+                'id': idx,
+                'start_ms': cursor_ms,
+                'end_ms': cursor_ms + dur_ms,
+                'text': f'레시피 단계 {idx}',
+                'position_ratio': round((cursor_ms + dur_ms / 2.0) / 260000.0, 4),
+                'energy': 'normal',
+                'rms_db': -20.0,
+                'silence_before_s': 0.1,
+                'silence_after_s': 0.1,
+            })
+            cursor_ms += dur_ms
+        self.assertEqual(cursor_ms, 260000)
+
+        # Initial selection = 220s:
+        # 30 essential segments of 4s (ids 1..30) = 120s
+        # 20 helpful segments of 5s (ids 41..60) = 100s -> total 220s
+        initial_recipes = [
+            {'start_id': i, 'end_id': i, 'kind': 'cook' if i % 2 else 'ingredient', 'priority': 'essential'}
+            for i in range(1, 31)
+        ] + [
+            {'start_id': i, 'end_id': i, 'kind': 'tip', 'priority': 'helpful'}
+            for i in range(41, 61)
+        ]
+        seg_by_id = {s['id']: s for s in segments}
+
+        def total_seconds(recipes):
+            return sum((seg_by_id[r['end_id']]['end_ms'] - seg_by_id[r['start_id']]['start_ms']) / 1000.0 for r in recipes)
+
+        self.assertAlmostEqual(total_seconds(initial_recipes), 220.0)
+
+        settings = {'backend': 'test', 'model': 'test-model'}
+        with tempfile.TemporaryDirectory() as tmp:
+            res = analyze_video(
+                segments,
+                settings,
+                reference_text='',
+                cache_dir=Path(tmp) / 'cache',
+                llm=lambda *_args: {'hooks': [], 'recipes': initial_recipes},
+                notify=lambda _m, _u: None,
+            )
+            recipes = res['recipes']
+            self.assertLessEqual(total_seconds(recipes), RECIPE_MAX_SECONDS)
+            # Chronological order preserved
+            starts = [r['start_id'] for r in recipes]
+            self.assertEqual(starts, sorted(starts))
+            # All 30 essential steps retained
+            essential_ids = {r['start_id'] for r in recipes if r['priority'] == 'essential'}
+            self.assertEqual(essential_ids, set(range(1, 31)))
+
+        # Also verify Stage 2 (2nd-pass LLM) + Stage 3 (deterministic fallback) when essentials alone > 180s
+        all_essential = [
+            {'start_id': i, 'end_id': i, 'kind': 'cook', 'priority': 'essential'}
+            for i in range(1, 56)  # 40*4 + 15*5 = 235s > 180s
+        ]
+        call_count = {'n': 0}
+
+        def over_budget_llm(_system, _prompt, schema, _backend, _model):
+            call_count['n'] += 1
+            if 'hooks' in schema['properties']:
+                return {'hooks': [], 'recipes': all_essential}
+            # 2nd-pass LLM still returns 200s (ids 1..48 = 160 + 40 = 200s) -> deterministic fallback must trim to <= 180s
+            return {'selected': [{'start_id': i, 'end_id': i} for i in range(1, 49)]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res2 = analyze_video(
+                segments,
+                settings,
+                reference_text='',
+                cache_dir=Path(tmp) / 'cache',
+                llm=over_budget_llm,
+                notify=lambda _m, _u: None,
+            )
+            self.assertEqual(call_count['n'], 2)
+            self.assertLessEqual(total_seconds(res2['recipes']), RECIPE_MAX_SECONDS)
+            self.assertGreater(total_seconds(res2['recipes']), 0.0)
+            self.assertEqual([r['start_id'] for r in res2['recipes']], sorted(r['start_id'] for r in res2['recipes']))
+
+    def test_reference_coverage_recovers_missing_step_and_flags_unspoken_item(self):
+        from recipe_compressor.analysis import RECIPE_MAX_SECONDS, analyze_video, check_reference_coverage
+
+        segments = _make_segments(6, step_ms=4000)
+        segments[2]['text'] = '간장 두 큰술을 넣어주세요.'
+        recipes = [
+            {'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential', 'recovered_from_reference': False},
+            {'start_id': 5, 'end_id': 5, 'kind': 'finish', 'priority': 'helpful', 'recovered_from_reference': False},
+        ]
+        settings = {'backend': 'test', 'model': 'test-model'}
+
+        def coverage_llm(_system, _prompt, _schema, _backend, _model):
+            return {
+                'recovered': [{'start_id': 3, 'end_id': 3, 'kind': 'ingredient'}],
+                'missing_items': [{'item': '식초 3T', 'reason': '원본 자막에서 언급되지 않음'}],
+                '_usage': {'input_tokens': 80, 'output_tokens': 30},
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / 'cache'
+            updated, missing, usage = check_reference_coverage(
+                segments,
+                recipes,
+                reference_text='간장 2T, 식초 3T',
+                settings=settings,
+                cache_dir=cache_dir,
+                llm=coverage_llm,
+                notify=lambda _m, _u: None,
+            )
+            self.assertEqual([r['start_id'] for r in updated], [1, 3, 5])
+            recovered_item = next(r for r in updated if r['start_id'] == 3)
+            self.assertTrue(recovered_item['recovered_from_reference'])
+            self.assertEqual(recovered_item['kind'], 'ingredient')
+            self.assertEqual([m['item'] for m in missing], ['식초 3T'])
+            self.assertEqual(usage['calls'], 1)
+
+            # Empty reference text skips LLM completely
+            called = {'flag': False}
+            unchanged, empty_missing, zero_usage = check_reference_coverage(
+                segments,
+                recipes,
+                reference_text='   ',
+                settings=settings,
+                cache_dir=cache_dir,
+                llm=lambda *_a: called.__setitem__('flag', True),
+                notify=lambda _m, _u: None,
+            )
+            self.assertFalse(called['flag'])
+            self.assertEqual(unchanged, recipes)
+            self.assertEqual(empty_missing, [])
+            self.assertEqual(zero_usage['calls'], 0)
+
+            # Invalid / invented cue IDs from coverage LLM must raise ValueError
+            with self.assertRaises(ValueError):
+                check_reference_coverage(
+                    segments,
+                    recipes,
+                    reference_text='설탕 1T',
+                    settings=settings,
+                    cache_dir=cache_dir,
+                    llm=lambda *_a: {'recovered': [{'start_id': 999, 'end_id': 999, 'kind': 'ingredient'}], 'missing_items': []},
+                    notify=lambda _m, _u: None,
+                )
+
+            # Invalid / out-of-order cue IDs from extraction LLM must raise ValueError
+            with self.assertRaises(ValueError):
+                analyze_video(
+                    segments,
+                    settings,
+                    reference_text='',
+                    cache_dir=cache_dir,
+                    llm=lambda *_a: {
+                        'hooks': [{'start_id': 4, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 90, 'reason': '역순'}],
+                        'recipes': [],
+                    },
+                    notify=lambda _m, _u: None,
+                )
+
+        # Recovered step respects 180s budget by dropping lowest-priority helpful step when full
+        full_segments = _make_segments(46, step_ms=4000)  # 46 * 4s = 184s
+        full_recipes = [
+            {'start_id': i, 'end_id': i, 'kind': 'cook', 'priority': 'essential', 'recovered_from_reference': False}
+            for i in range(1, 41)  # 160s essential
+        ] + [
+            {'start_id': i, 'end_id': i, 'kind': 'tip', 'priority': 'helpful', 'recovered_from_reference': False}
+            for i in range(41, 46)  # 20s helpful -> total 180s
+        ]
+        seg_by_id = {s['id']: s for s in full_segments}
+        with tempfile.TemporaryDirectory() as tmp:
+            updated_full, _missing, _u = check_reference_coverage(
+                full_segments,
+                full_recipes,
+                reference_text='마무리 참기름 1T',
+                settings=settings,
+                cache_dir=Path(tmp) / 'cache',
+                llm=lambda *_a: {'recovered': [{'start_id': 46, 'end_id': 46, 'kind': 'finish'}], 'missing_items': []},
+                notify=lambda _m, _u: None,
+            )
+            total_s = sum((seg_by_id[r['end_id']]['end_ms'] - seg_by_id[r['start_id']]['start_ms']) / 1000.0 for r in updated_full)
+            self.assertLessEqual(total_s, RECIPE_MAX_SECONDS)
+            self.assertTrue(any(r['start_id'] == 46 and r['recovered_from_reference'] for r in updated_full))
+
+    def test_analyze_video_caps_hooks_at_10_retries_once_and_respects_cancel(self):
+        from recipe_compressor.analysis import analyze_video
+
+        segments = _make_segments(15, step_ms=3000)
+        settings = {'backend': 'test', 'model': 'test-model'}
+        attempts = {'n': 0}
+
+        def flaky_llm(*_args):
+            attempts['n'] += 1
+            if attempts['n'] == 1:
+                raise RuntimeError('temporary failure')
+            return {
+                'hooks': [
+                    {'start_id': i, 'end_id': i, 'kind': 'tasting_reaction', 'score': 50 + i, 'reason': f'후킹 {i}'}
+                    for i in range(1, 14)
+                ],
+                'recipes': [],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = analyze_video(
+                segments,
+                settings,
+                reference_text='',
+                cache_dir=Path(tmp) / 'cache',
+                llm=flaky_llm,
+                notify=lambda _m, _u: None,
+            )
+            self.assertEqual(attempts['n'], 2)
+            self.assertEqual(len(res['hooks']), 10)
+            self.assertEqual([h['score'] for h in res['hooks']], sorted((h['score'] for h in res['hooks']), reverse=True))
+
+            with self.assertRaises(InterruptedError):
+                analyze_video(
+                    segments,
+                    settings,
+                    reference_text='',
+                    cache_dir=Path(tmp) / 'cache',
+                    llm=flaky_llm,
+                    notify=lambda _m, _u: None,
+                    cancelled=lambda: True,
+                )
+
+    def test_analyze_video_with_reference_caches_end_to_end_and_resolves_overlaps(self):
+        from recipe_compressor.analysis import analyze_video
+
+        segments = _make_segments(6, step_ms=3000)
+        settings = {'backend': 'test', 'model': 'test-model'}
+        calls = []
+
+        def combined_llm(_system, _prompt, schema, _backend, _model):
+            calls.append(tuple(sorted(schema['properties'].keys())))
+            if 'hooks' in schema['properties']:
+                return {
+                    'hooks': [],
+                    'recipes': [
+                        {'start_id': 1, 'end_id': 5, 'kind': 'cook', 'priority': 'helpful'},
+                        {'start_id': 1, 'end_id': 2, 'kind': 'prep', 'priority': 'essential'},
+                        {'start_id': 2, 'end_id': 4, 'kind': 'ingredient', 'priority': 'essential'},
+                    ],
+                }
+            return {
+                'recovered': [{'start_id': 6, 'end_id': 6, 'kind': 'finish'}],
+                'missing_items': [{'item': '후추 약간', 'reason': '영상 자막에 언급 없음'}],
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / 'cache'
+            res1 = analyze_video(
+                segments,
+                settings,
+                reference_text='참기름 1T, 후추 약간',
+                cache_dir=cache_dir,
+                llm=combined_llm,
+                notify=lambda _m, _u: None,
+            )
+            self.assertEqual(len(calls), 2)
+            # Strictly non-overlapping, chronological, essential preserved over helpful
+            self.assertEqual(
+                [(r['start_id'], r['end_id'], r['priority'], r['recovered_from_reference']) for r in res1['recipes']],
+                [
+                    (1, 2, 'essential', False),
+                    (3, 4, 'essential', False),
+                    (5, 5, 'helpful', False),
+                    (6, 6, 'essential', True),
+                ],
+            )
+            self.assertEqual(res1['missing_items'][0]['item'], '후추 약간')
+            self.assertEqual(res1['usage']['calls'], 2)
+            self.assertEqual(res1['usage']['cache_hits'], 0)
+
+            res2 = analyze_video(
+                segments,
+                settings,
+                reference_text='참기름 1T, 후추 약간',
+                cache_dir=cache_dir,
+                llm=combined_llm,
+                notify=lambda _m, _u: None,
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(res2['recipes'], res1['recipes'])
+            self.assertEqual(res2['missing_items'], res1['missing_items'])
+            self.assertEqual(res2['usage']['calls'], 0)
+            self.assertEqual(res2['usage']['cache_hits'], 2)
+
+
