@@ -911,3 +911,213 @@ class TestAnalysis(unittest.TestCase):
             self.assertEqual(res2['usage']['cache_hits'], 2)
 
 
+class TestExport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+
+        cls._temp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._temp.name)
+        cls.source_video = cls.root / 'source_16x9.mp4'
+        cmd = [
+            'ffmpeg', '-v', 'error', '-y',
+            '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=10',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=10',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac',
+            str(cls.source_video),
+        ]
+        subprocess.run(cmd, check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._temp.cleanup()
+
+    def test_export_clips_and_capcut_with_2s_gap(self):
+        import re
+        import zipfile
+        from auto_edit.capcut import pycapcut, read_draft
+        from recipe_compressor.export import (
+            HOOK_RECIPE_GAP_US,
+            build_capcut_draft,
+            export_clips,
+        )
+
+        self.assertEqual(HOOK_RECIPE_GAP_US, 2_000_000)
+
+        hooks = [
+            {'start': 0.0, 'end': 2.0, 'reason': '첫 입 감탄', 'text': '이거 진짜 맛있어요'},
+            {'start': 3.0, 'end': 5.0, 'reason': '핵심 비법 예고', 'text': '양배추 식감이 살아나요'},
+        ]
+        recipes = [
+            {'start': 6.0, 'end': 7.5, 'kind': 'prep', 'text': '양배추 얇게 채 썰기'},
+            {'start': 8.0, 'end': 9.5, 'kind': 'cook', 'text': '강불에 빠르게 볶기'},
+        ]
+        notifications = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            out_dir = tmp_path / 'exports'
+            exported = export_clips(
+                self.source_video,
+                hooks,
+                recipes,
+                out_dir,
+                notify=notifications.append,
+            )
+
+            self.assertEqual(len(exported['clips']), 4)
+            self.assertTrue(exported['manifest_path'].is_file())
+            self.assertTrue(exported['zip_path'].is_file())
+            self.assertTrue(notifications)
+
+            expected_groups = ['hook', 'hook', 'recipe', 'recipe']
+            for idx, (clip_info, expected_group) in enumerate(zip(exported['clips'], expected_groups), start=1):
+                clip_path = Path(clip_info['path'])
+                self.assertTrue(clip_path.is_file(), f'Missing exported clip: {clip_path}')
+                self.assertEqual(clip_path.parent, out_dir / 'clips')
+                self.assertRegex(
+                    clip_path.name,
+                    rf'^{idx:02d}_{expected_group}_\d{{4}}_.+\.mp4$',
+                )
+
+            manifest = json.loads(exported['manifest_path'].read_text(encoding='utf-8'))
+            self.assertEqual(len(manifest['clips']), 4)
+
+            with zipfile.ZipFile(exported['zip_path'], 'r') as zf:
+                names = set(zf.namelist())
+                self.assertIn('manifest.json', names)
+                mp4_names = [n for n in names if n.endswith('.mp4')]
+                self.assertEqual(len(mp4_names), 4)
+                for clip_info in exported['clips']:
+                    fname = Path(clip_info['path']).name
+                    self.assertTrue(any(n.endswith(fname) for n in mp4_names))
+
+            draft_root = tmp_path / 'capcut_work'
+            draft_res = build_capcut_draft(
+                self.source_video,
+                exported['clips'],
+                hooks,
+                recipes,
+                project_name='이연복 양배추덮밥',
+                draft_root=draft_root,
+            )
+
+            self.assertEqual(draft_res['strategy'], 'source_ref')
+            self.assertEqual(draft_res['project_name'], '이연복 양배추덮밥')
+            self.assertEqual(draft_res['duration_us'], 9_000_000)
+
+            draft_dir = Path(draft_res['draft_dir'])
+            data = read_draft(draft_dir / 'draft_content.json')
+            self.assertEqual(data['canvas_config']['width'], 1280)
+            self.assertEqual(data['canvas_config']['height'], 720)
+            self.assertEqual(data['duration'], 9_000_000)
+            self.assertEqual(data['id'], draft_res['draft_id'])
+
+            video_tracks = [t for t in data['tracks'] if t.get('type') == 'video']
+            self.assertEqual(len(video_tracks), 1)
+            segments = video_tracks[0]['segments']
+            self.assertEqual(len(segments), 4)
+
+            seg1_end = segments[1]['target_timerange']['start'] + segments[1]['target_timerange']['duration']
+            seg2_start = segments[2]['target_timerange']['start']
+            self.assertEqual(seg1_end, 4_000_000)
+            self.assertEqual(seg2_start, 6_000_000)
+            self.assertEqual(seg2_start - seg1_end, HOOK_RECIPE_GAP_US)
+
+            meta = json.loads((draft_dir / 'draft_meta_info.json').read_text(encoding='utf-8'))
+            self.assertEqual(meta['draft_name'], '이연복 양배추덮밥')
+            self.assertEqual(meta['draft_id'], draft_res['draft_id'])
+
+            loaded = pycapcut().ScriptFile.load_template(str(draft_dir / 'draft_content.json'))
+            self.assertEqual(loaded.duration, 9_000_000)
+
+    def test_capcut_single_group_has_no_blank_gap_and_resubmit_mints_new_id(self):
+        from auto_edit.capcut import read_draft
+        from recipe_compressor.export import build_capcut_draft, sanitize_name
+
+        self.assertEqual(sanitize_name('  /\\:*?"<>|  '), '레시피 압축')
+        self.assertEqual(sanitize_name('이연복: 양배추/덮밥?'), '이연복 양배추덮밥')
+
+        recipes_only = [
+            {'start': 6.0, 'end': 7.5, 'kind': 'prep', 'text': '양배추 채 썰기'},
+            {'start': 8.0, 'end': 9.5, 'kind': 'cook', 'text': '강불 볶기'},
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            draft_root = Path(tmp) / 'capcut_work'
+            res1 = build_capcut_draft(
+                self.source_video,
+                [],
+                hooks=[],
+                recipes=recipes_only,
+                project_name='레시피만 내보내기',
+                draft_root=draft_root,
+            )
+            data1 = read_draft(Path(res1['draft_dir']) / 'draft_content.json')
+            segs1 = data1['tracks'][0]['segments']
+            self.assertEqual(len(segs1), 2)
+            self.assertEqual(segs1[0]['target_timerange'], {'start': 0, 'duration': 1_500_000})
+            self.assertEqual(segs1[1]['target_timerange'], {'start': 1_500_000, 'duration': 1_500_000})
+            self.assertEqual(data1['duration'], 3_000_000)
+
+            res2 = build_capcut_draft(
+                self.source_video,
+                [],
+                hooks=[],
+                recipes=recipes_only,
+                project_name='레시피만 내보내기',
+                draft_root=draft_root,
+            )
+            self.assertNotEqual(res2['draft_id'], res1['draft_id'])
+            meta2 = json.loads((Path(res2['draft_dir']) / 'draft_meta_info.json').read_text(encoding='utf-8'))
+            self.assertEqual(meta2['draft_id'], res2['draft_id'])
+
+    def test_capcut_falls_back_to_cut_clips_when_source_ref_fails(self):
+        from auto_edit.capcut import read_draft, save_result as real_save_result
+        from recipe_compressor.export import build_capcut_draft, export_clips
+
+        hooks = [{'start': 0.0, 'end': 2.0, 'reason': '오프닝', 'text': '시식 후기'}]
+        recipes = [{'start': 6.0, 'end': 7.5, 'kind': 'cook', 'text': '볶기'}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            exported = export_clips(
+                self.source_video,
+                hooks,
+                recipes,
+                tmp_path / 'exports',
+                notify=lambda _m: None,
+            )
+
+            attempts = {'n': 0}
+
+            def flaky_save(directory, data, name):
+                attempts['n'] += 1
+                if attempts['n'] == 1:
+                    raise RuntimeError('template validation failed for source_ref')
+                return real_save_result(directory, data, name)
+
+            with patch('recipe_compressor.export.save_result', side_effect=flaky_save):
+                res = build_capcut_draft(
+                    self.source_video,
+                    exported['clips'],
+                    hooks,
+                    recipes,
+                    project_name='폴백 테스트',
+                    draft_root=tmp_path / 'capcut_work',
+                )
+
+            self.assertEqual(attempts['n'], 2)
+            self.assertEqual(res['strategy'], 'cut_clips')
+            data = read_draft(Path(res['draft_dir']) / 'draft_content.json')
+            segs = data['tracks'][0]['segments']
+            self.assertEqual(len(segs), 2)
+            seg0_end = segs[0]['target_timerange']['start'] + segs[0]['target_timerange']['duration']
+            self.assertEqual(segs[1]['target_timerange']['start'] - seg0_end, 2_000_000)
+            material_paths = {Path(m['path']).name for m in data['materials']['videos']}
+            expected_paths = {Path(c['path']).name for c in exported['clips']}
+            self.assertEqual(material_paths, expected_paths)
+
+
+
