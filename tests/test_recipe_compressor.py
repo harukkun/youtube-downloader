@@ -1120,4 +1120,384 @@ class TestExport(unittest.TestCase):
             self.assertEqual(material_paths, expected_paths)
 
 
+def _wait_for_job(svc, job_id: str, predicate, timeout: float = 15.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = svc.get_job(job_id)
+        if predicate(last):
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f'Timed out waiting for job {job_id}: {last}')
+
+
+class TestService(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+
+        cls._temp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._temp.name)
+        cls.source_video = cls.root / 'source_16x9.mp4'
+        cls.light_audio = cls.root / 'light_audio.wav'
+
+        # 12s synthetic 16:9 video with alternating silence + speech-like tone
+        audio_filter = (
+            'anullsrc=r=16000:cl=mono:d=1[a0];'
+            'aevalsrc=0.12*sin(2*PI*440*t):s=16000:d=2[a1];'
+            'anullsrc=r=16000:cl=mono:d=1[a2];'
+            'aevalsrc=0.45*sin(2*PI*440*t):s=16000:d=2[a3];'
+            'anullsrc=r=16000:cl=mono:d=1[a4];'
+            'aevalsrc=0.15*sin(2*PI*440*t):s=16000:d=2[a5];'
+            'anullsrc=r=16000:cl=mono:d=1[a6];'
+            'aevalsrc=0.15*sin(2*PI*440*t):s=16000:d=2[a7];'
+            '[a0][a1][a2][a3][a4][a5][a6][a7]concat=n=8:v=0:a=1[aout]'
+        )
+        subprocess.run(
+            [
+                'ffmpeg', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=12',
+                '-filter_complex', audio_filter,
+                '-map', '0:v', '-map', '[aout]',
+                '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac',
+                str(cls.source_video),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                'ffmpeg', '-v', 'error', '-y',
+                '-i', str(cls.source_video),
+                '-vn', '-ac', '1', '-ar', '16000',
+                str(cls.light_audio),
+            ],
+            check=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._temp.cleanup()
+
+    def _sample_segments(self):
+        return [
+            {'id': 1, 'start_ms': 1000, 'end_ms': 3000, 'text': '무를 큼직하게 썰어주세요.', 'position_ratio': 0.1667},
+            {'id': 2, 'start_ms': 4000, 'end_ms': 6000, 'text': '와 이 국물 맛이 진짜 미쳤어요!', 'position_ratio': 0.4167},
+            {'id': 3, 'start_ms': 7000, 'end_ms': 9000, 'text': '참치캔과 간장 두 큰술을 넣고 끓입니다.', 'position_ratio': 0.6667},
+            {'id': 4, 'start_ms': 10000, 'end_ms': 12000, 'text': '대파를 올려 마무리해주세요.', 'position_ratio': 0.9167},
+        ]
+
+    def test_full_job_lifecycle_analyze_curate_manual_add_and_export(self):
+        import shutil
+        from recipe_compressor.service import Service
+
+        llm_calls = []
+
+        def fake_llm(_system, _prompt, schema, _backend, _model):
+            llm_calls.append(tuple(sorted(schema['properties'].keys())))
+            if 'hooks' in schema['properties']:
+                return {
+                    'hooks': [
+                        {'start_id': 2, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 94, 'reason': '생생한 국물 감탄'},
+                        {'start_id': 1, 'end_id': 1, 'kind': 'promise_recommendation', 'score': 75, 'reason': '간단한 무 손질'},
+                    ],
+                    'recipes': [
+                        {'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential'},
+                        {'start_id': 3, 'end_id': 3, 'kind': 'cook', 'priority': 'essential'},
+                    ],
+                    '_usage': {'input_tokens': 100, 'output_tokens': 40},
+                }
+            # Coverage check: recovers seg 4 and flags unspoken item
+            return {
+                'recovered': [{'start_id': 4, 'end_id': 4, 'kind': 'finish'}],
+                'missing_items': [{'item': '고춧가루 1T', 'reason': '자막에서 언급되지 않음'}],
+                '_usage': {'input_tokens': 60, 'output_tokens': 25},
+            }
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        def fake_light_audio(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'audio.wav'
+            shutil.copy2(self.light_audio, dst)
+            return dst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(tmp, llm=fake_llm, settings_fn=lambda: {'backend': 'test', 'model': 'test-model'})
+            with (
+                patch('hooks.media.remote_info', return_value={'title': '참치 무조림 원본', 'duration': 12.0, 'description': ''}),
+                patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=(self._sample_segments(), 'youtube_manual_json3')),
+                patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': '고정 댓글 없음'}),
+                patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+                patch('hooks.media.download', side_effect=fake_download),
+                patch('auto_edit.capcut.launch', return_value={'opened': False, 'project_name': '참치 무조림 · 12345678', 'message': '캡컷에 등록됨'}) as mock_launch,
+            ):
+                created = svc.create_job('https://youtu.be/dQw4w9WgXcQ', project_title='참치 무조림')
+                job_id = created['id']
+                self.assertEqual(created['project_title'], '참치 무조림')
+
+                ready = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'ready' and j['video_ready'])
+                self.assertEqual(ready['subtitle_source'], 'youtube_manual_json3')
+                self.assertEqual(ready['video_title'], '참치 무조림 원본')
+                self.assertEqual(ready['reference_warning'], '고정 댓글 없음')
+                self.assertAlmostEqual(ready['duration'], 12.0, delta=0.2)
+                # Public state must not leak internal filesystem paths
+                self.assertNotIn(str(tmp), json.dumps(ready, ensure_ascii=False))
+                self.assertEqual(len(svc.list_jobs()), 1)
+
+                # Default selection: top 1 hook + all recipes
+                self.assertEqual(len(ready['hooks']), 2)
+                self.assertTrue(ready['hooks'][0]['selected'])
+                self.assertFalse(ready['hooks'][1]['selected'])
+                self.assertEqual(len(ready['recipes']), 2)
+                self.assertTrue(all(r['selected'] for r in ready['recipes']))
+
+                calls_after_analysis = len(llm_calls)
+                self.assertEqual(calls_after_analysis, 1)
+
+                # Add manual recipe clip chronologically (zero AI calls)
+                after_add = svc.add_manual_clip(job_id, 'recipe', start=5.0, end=6.5, text='직접 넣은 비법 양념')
+                self.assertEqual(len(llm_calls), calls_after_analysis)
+                self.assertEqual(len(after_add['recipes']), 3)
+                manual_clip = next(r for r in after_add['recipes'] if r['manual'])
+                self.assertTrue(manual_clip['manual_timing'])
+                self.assertTrue(manual_clip['selected'])
+                self.assertEqual(manual_clip['start'], 5.0)
+                self.assertEqual(manual_clip['end'], 6.5)
+                # Chronologically inserted between seg 1 (~1-3s) and seg 3 (~7-9s)
+                self.assertEqual([r['start'] for r in after_add['recipes']], sorted(r['start'] for r in after_add['recipes']))
+
+                # Adjust hook start/end and first recipe timing via update_candidates (zero AI calls)
+                edited_hooks = list(after_add['hooks'])
+                edited_hooks[0] = {**edited_hooks[0], 'start': 4.1, 'end': 5.9}
+                edited_recipes = list(after_add['recipes'])
+                first_ai_recipe_id = edited_recipes[0]['id']
+                edited_recipes[0] = {**edited_recipes[0], 'start': 1.1, 'end': 2.9}
+                after_edit = svc.update_candidates(job_id, hooks=edited_hooks, recipes=edited_recipes)
+                self.assertEqual(len(llm_calls), calls_after_analysis)
+                self.assertTrue(after_edit['hooks'][0]['manual_timing'])
+                self.assertEqual(after_edit['hooks'][0]['start'], 4.1)
+                self.assertEqual(after_edit['hooks'][0]['end'], 5.9)
+                edited_r0 = next(r for r in after_edit['recipes'] if r['id'] == first_ai_recipe_id)
+                self.assertTrue(edited_r0['manual_timing'])
+                self.assertEqual(edited_r0['start'], 1.1)
+                self.assertEqual(edited_r0['end'], 2.9)
+
+                # Reference recheck preserves manual clip + manual timing on both hook and recipe
+                svc.update_reference_and_recheck(job_id, '무, 참치캔, 간장 2T, 대파, 고춧가루 1T')
+                rechecked = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'ready')
+                self.assertEqual(rechecked['reference_text'], '무, 참치캔, 간장 2T, 대파, 고춧가루 1T')
+                self.assertEqual(len(rechecked['missing_items']), 1)
+                self.assertEqual(rechecked['missing_items'][0]['item'], '고춧가루 1T')
+
+                # Manual recipe clip preserved
+                still_manual = next((r for r in rechecked['recipes'] if r['id'] == manual_clip['id']), None)
+                self.assertIsNotNone(still_manual)
+                self.assertTrue(still_manual['manual'])
+                self.assertTrue(still_manual['manual_timing'])
+                self.assertEqual(still_manual['start'], 5.0)
+                self.assertEqual(still_manual['end'], 6.5)
+
+                # Edited AI recipe timing preserved
+                still_r0 = next(r for r in rechecked['recipes'] if r['id'] == first_ai_recipe_id)
+                self.assertTrue(still_r0['manual_timing'])
+                self.assertEqual(still_r0['start'], 1.1)
+                self.assertEqual(still_r0['end'], 2.9)
+
+                # Edited hook timing preserved
+                self.assertTrue(rechecked['hooks'][0]['manual_timing'])
+                self.assertEqual(rechecked['hooks'][0]['start'], 4.1)
+                self.assertEqual(rechecked['hooks'][0]['end'], 5.9)
+
+                # Recovered step added
+                self.assertTrue(any(r['recovered_from_reference'] for r in rechecked['recipes']))
+
+                # Export and verify ZIP, CapCut draft, clip paths, and open_capcut
+                svc.start_export(job_id)
+                exported = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'exported')
+                self.assertTrue(exported['capcut_ready'])
+                self.assertNotIn(str(tmp), json.dumps(exported, ensure_ascii=False))
+                self.assertTrue(svc.source_video_path(job_id).is_file())
+                self.assertTrue(svc.zip_file_path(job_id).is_file())
+                self.assertTrue(svc.draft_json_path(job_id).is_file())
+                self.assertGreaterEqual(exported['export']['clip_count'], 4)
+
+                first_clip_name = exported['export']['clips'][0]['filename']
+                self.assertTrue(svc.clip_file_path(job_id, first_clip_name).is_file())
+                with self.assertRaises(ValueError):
+                    svc.clip_file_path(job_id, '../manifest.json')
+                with self.assertRaises(ValueError):
+                    svc.clip_file_path(job_id, 'clips/' + first_clip_name)
+
+                launch_res = svc.open_capcut(job_id)
+                mock_launch.assert_called_once()
+                self.assertEqual(launch_res['project_name'], '참치 무조림 · 12345678')
+
+    def test_invalid_url_and_empty_selection_rejected(self):
+        import shutil
+        from recipe_compressor.service import Service
+
+        def fake_llm(*_args):
+            return {
+                'hooks': [{'start_id': 2, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 90, 'reason': '감탄'}],
+                'recipes': [{'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential'}],
+            }
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        def fake_light_audio(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'audio.wav'
+            shutil.copy2(self.light_audio, dst)
+            return dst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(tmp, llm=fake_llm, settings_fn=lambda: {'backend': 'test', 'model': 'test-model'})
+            with self.assertRaises(ValueError):
+                svc.create_job('https://example.com/not-youtube')
+            with self.assertRaises(ValueError):
+                svc.create_job('')
+
+            with (
+                patch('hooks.media.remote_info', return_value={'title': '테스트', 'duration': 12.0}),
+                patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=(self._sample_segments(), 'youtube_manual_json3')),
+                patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}),
+                patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+                patch('hooks.media.download', side_effect=fake_download),
+            ):
+                created = svc.create_job('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+                job_id = created['id']
+                ready = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'ready')
+
+                # Deselect all clips
+                deselected_hooks = [{**h, 'selected': False} for h in ready['hooks']]
+                deselected_recipes = [{**r, 'selected': False} for r in ready['recipes']]
+                svc.update_candidates(job_id, hooks=deselected_hooks, recipes=deselected_recipes)
+
+                with self.assertRaises(ValueError):
+                    svc.start_export(job_id)
+
+                # Invalid manual clip ranges/group rejected
+                with self.assertRaises(ValueError):
+                    svc.add_manual_clip(job_id, 'invalid_group', 1.0, 2.0)
+                with self.assertRaises(ValueError):
+                    svc.add_manual_clip(job_id, 'recipe', 5.0, 4.0)
+                with self.assertRaises(ValueError):
+                    svc.add_manual_clip(job_id, 'recipe', 0.0, 999.0)
+
+                # Reject edits while busy=True
+                svc.store.update(job_id, busy=True)
+                with self.assertRaises(ValueError):
+                    svc.update_candidates(job_id, project_title='바꾸기')
+                with self.assertRaises(ValueError):
+                    svc.add_manual_clip(job_id, 'hook', 1.0, 2.0)
+
+    def test_missing_subtitles_falls_back_to_asr_and_surfaces_clear_error_when_unavailable(self):
+        import shutil
+        from recipe_compressor.service import Service
+
+        def fake_llm(*_args):
+            return {
+                'hooks': [{'start_id': 2, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 88, 'reason': '감탄'}],
+                'recipes': [{'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential'}],
+            }
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        def fake_light_audio(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'audio.wav'
+            shutil.copy2(self.light_audio, dst)
+            return dst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(tmp, llm=fake_llm, settings_fn=lambda: {'backend': 'test', 'model': 'test-model'})
+            # Case 1: ASR fallback succeeds
+            with (
+                patch('hooks.media.remote_info', return_value={'title': '자막 없는 요리', 'duration': 12.0}),
+                patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=None),
+                patch('recipe_compressor.subtitles.asr_fallback', return_value=(self._sample_segments(), 'local_asr')) as mock_asr,
+                patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}),
+                patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+                patch('hooks.media.download', side_effect=fake_download),
+            ):
+                created = svc.create_job('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+                ready = _wait_for_job(svc, created['id'], lambda j: not j['busy'])
+                mock_asr.assert_called_once()
+                self.assertEqual(ready['status'], 'ready')
+                self.assertEqual(ready['subtitle_source'], 'local_asr')
+
+            # Case 2: ASR unavailable -> clear actionable Korean error stored in job['error']
+            with (
+                patch('hooks.media.remote_info', return_value={'title': '자막 없는 요리 2', 'duration': 12.0}),
+                patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=None),
+                patch(
+                    'recipe_compressor.subtitles.asr_fallback',
+                    side_effect=ValueError('로컬 음성 인식 환경이 없습니다. scripts/setup-cooking-asr.sh를 실행하거나 COOKING_ASR_PYTHON을 설정해주세요.'),
+                ),
+                patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}),
+                patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+                patch('hooks.media.download', side_effect=fake_download),
+            ):
+                created2 = svc.create_job('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+                failed = _wait_for_job(svc, created2['id'], lambda j: not j['busy'])
+                self.assertEqual(failed['status'], 'error')
+                self.assertFalse(failed['busy'])
+                self.assertIn('음성 인식', failed['error'])
+                self.assertIn('setup-cooking-asr.sh', failed['error'])
+
+    def test_cancel_active_job_and_open_capcut_requires_export(self):
+        import shutil
+        import threading
+        from recipe_compressor.service import Service
+
+        started_info = threading.Event()
+        release_info = threading.Event()
+
+        def slow_info(_url):
+            started_info.set()
+            release_info.wait(timeout=5.0)
+            return {'title': '취소 테스트', 'duration': 12.0}
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(tmp, llm=lambda *_a: {'hooks': [], 'recipes': []}, settings_fn=lambda: {'backend': 'test', 'model': 'm'})
+            with (
+                patch('hooks.media.remote_info', side_effect=slow_info),
+                patch('hooks.media.download', side_effect=fake_download),
+            ):
+                created = svc.create_job('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+                job_id = created['id']
+                self.assertTrue(started_info.wait(timeout=5.0))
+
+                with self.assertRaises(ValueError):
+                    svc.open_capcut(job_id)
+
+                svc.cancel(job_id)
+                release_info.set()
+                cancelled = _wait_for_job(svc, job_id, lambda j: not j['busy'])
+                self.assertEqual(cancelled['status'], 'cancelled')
+
+                with self.assertRaises(ValueError):
+                    svc.open_capcut(job_id)
+
+
+
 
