@@ -23,7 +23,7 @@ _SILENCE_END_RE = re.compile(r'silence_end:\s*([-+]?\d+(?:\.\d+)?)')
 _DURATION_RE = re.compile(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)')
 
 
-def _probe_audio_duration(path: Path) -> float:
+def probe_audio_duration(path: Path) -> float:
     """Validate that path contains an audio stream with positive finite duration."""
     data = json.loads(
         run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', str(path)], 60)
@@ -58,7 +58,7 @@ def _find_valid_audio(directory: Path) -> Path | None:
         if candidate.suffix.lower() in _TEMP_SUFFIXES or not candidate.is_file():
             continue
         try:
-            _probe_audio_duration(candidate)
+            probe_audio_duration(candidate)
             return candidate
         except ValueError:
             continue
@@ -148,7 +148,7 @@ def detect_silences(
             hours, mins, secs = dur_match.groups()
             duration_s = int(hours) * 3600 + int(mins) * 60 + float(secs)
         else:
-            duration_s = _probe_audio_duration(source)
+            duration_s = probe_audio_duration(source)
         if duration_s > pending_start:
             silences.append((pending_start, duration_s))
 

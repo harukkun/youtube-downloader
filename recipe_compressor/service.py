@@ -293,6 +293,7 @@ class Service:
             'usage': _empty_usage(),
             'settings': settings,
             'capcut_ready': False,
+            'capcut_source_pinned': False,
             'export': None,
         }
         self.store.write(ident, state)
@@ -446,7 +447,7 @@ class Service:
             duration_s = float(self.store.read(ident).get('duration') or info_duration or 0.0)
             if duration_s <= 0:
                 try:
-                    duration_s = float(audio._probe_audio_duration(audio_path))
+                    duration_s = float(audio.probe_audio_duration(audio_path))
                 except Exception:
                     duration_s = (
                         max(int(seg['end_ms']) for seg in annotated_segments) / 1000.0
@@ -964,6 +965,8 @@ class Service:
                 busy=True,
                 status='exporting',
                 project_title=resolved_title,
+                capcut_ready=False,
+                export=None,
                 error='',
                 message='내보내기 준비 중...',
                 last_media_use=time.time(),
@@ -1037,6 +1040,7 @@ class Service:
                 status='exported',
                 busy=False,
                 capcut_ready=True,
+                capcut_source_pinned=True,
                 export=export_info,
                 error='',
                 last_media_use=time.time(),

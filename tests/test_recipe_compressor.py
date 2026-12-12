@@ -366,10 +366,11 @@ def _create_synthetic_audio(path: Path) -> Path:
 
 class TestAudio(unittest.TestCase):
     def test_detect_silences_and_annotate_energy(self):
-        from recipe_compressor.audio import annotate_energy, detect_silences
+        from recipe_compressor.audio import annotate_energy, detect_silences, probe_audio_duration
 
         with tempfile.TemporaryDirectory() as tmp:
             wav_path = _create_synthetic_audio(Path(tmp) / 'fixture.wav')
+            self.assertAlmostEqual(probe_audio_duration(wav_path), 6.0, delta=0.1)
             silences = detect_silences(wav_path)
             self.assertTrue(
                 any(s <= 3.1 and e >= 3.9 for s, e in silences),
@@ -1619,6 +1620,99 @@ class TestService(unittest.TestCase):
                 self.assertEqual(after_cancel['status'], 'ready')
                 self.assertEqual(after_cancel['message'], ready_msg)
 
+    def test_failed_and_cancelled_reexport_clears_stale_export_and_preserves_pinned_source(self):
+        import shutil
+        import threading
+        from recipe_compressor.service import Service
+
+        def fake_llm(*_args):
+            return {
+                'hooks': [{'start_id': 2, 'end_id': 2, 'kind': 'tasting_reaction', 'score': 92, 'reason': '감탄'}],
+                'recipes': [{'start_id': 1, 'end_id': 1, 'kind': 'prep', 'priority': 'essential'}],
+            }
+
+        def fake_download(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'source.mp4'
+            shutil.copy2(self.source_video, dst)
+            return dst
+
+        def fake_light_audio(_url, directory, _progress):
+            Path(directory).mkdir(parents=True, exist_ok=True)
+            dst = Path(directory) / 'audio.wav'
+            shutil.copy2(self.light_audio, dst)
+            return dst
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = Service(tmp, llm=fake_llm, settings_fn=lambda: {'backend': 'test', 'model': 'test-model'})
+            with (
+                patch('hooks.media.remote_info', return_value={'title': '재내보내기 테스트', 'duration': 12.0}),
+                patch('recipe_compressor.subtitles.fetch_remote_subtitle', return_value=(self._sample_segments(), 'youtube_manual_json3')),
+                patch('recipe_compressor.subtitles.fetch_reference_recipe', return_value={'description': '', 'pinned_comment': '', 'text': '', 'warning': ''}),
+                patch('recipe_compressor.audio.download_light_audio', side_effect=fake_light_audio),
+                patch('hooks.media.download', side_effect=fake_download),
+            ):
+                created = svc.create_job('https://www.youtube.com/watch?v=dQw4w9WgXcQ', project_title='재내보내기')
+                job_id = created['id']
+                _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'ready' and j['video_ready'])
+
+                # First export succeeds and pins source/ for prior CapCut references
+                svc.start_export(job_id)
+                exported = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'exported')
+                self.assertTrue(exported['capcut_ready'])
+                self.assertIsNotNone(exported['export'])
+                self.assertTrue(svc.store.read(job_id)['capcut_source_pinned'])
+
+                # Re-export fails mid-way -> capcut_ready=False, export=None, open_capcut blocked
+                with patch('recipe_compressor.export.build_capcut_draft', side_effect=RuntimeError('드래프트 쓰기 실패')):
+                    started = svc.start_export(job_id)
+                    self.assertFalse(started['capcut_ready'])
+                    self.assertIsNone(started['export'])
+                    failed = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'error')
+                self.assertFalse(failed['capcut_ready'])
+                self.assertIsNone(failed['export'])
+                with self.assertRaises(ValueError):
+                    svc.open_capcut(job_id)
+
+                # Re-export succeeds again, then a cancelled re-export clears stale export metadata
+                svc.start_export(job_id)
+                re_exported = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'exported')
+                self.assertTrue(re_exported['capcut_ready'])
+                self.assertIsNotNone(re_exported['export'])
+
+                in_export = threading.Event()
+                release_export = threading.Event()
+
+                def slow_export_clips(*_args, **_kwargs):
+                    in_export.set()
+                    release_export.wait(timeout=5.0)
+                    raise InterruptedError('내보내기를 취소했습니다.')
+
+                with patch('recipe_compressor.export.export_clips', side_effect=slow_export_clips):
+                    svc.start_export(job_id)
+                    self.assertTrue(in_export.wait(timeout=5.0))
+                    svc.cancel(job_id)
+                    release_export.set()
+                    cancelled = _wait_for_job(svc, job_id, lambda j: not j['busy'] and j['status'] == 'cancelled')
+                self.assertFalse(cancelled['capcut_ready'])
+                self.assertIsNone(cancelled['export'])
+                with self.assertRaises(ValueError):
+                    svc.open_capcut(job_id)
+
+                # Even with capcut_ready=False after failure/cancel, Store.cleanup() preserves source/
+                # because capcut_source_pinned remains True from the earlier successful export.
+                raw_state = svc.store.read(job_id)
+                self.assertTrue(raw_state['capcut_source_pinned'])
+                old = time.time() - 8 * 86400
+                raw_state['updated'] = old
+                raw_state['last_media_use'] = old
+                state_path = svc.store.directory('jobs', job_id) / 'state.json'
+                state_path.write_text(json.dumps(raw_state, ensure_ascii=False), encoding='utf-8')
+
+                svc.store.cleanup()
+                self.assertTrue((svc.store.directory('jobs', job_id) / 'source' / 'source.mp4').is_file())
+                self.assertFalse((svc.store.directory('jobs', job_id) / 'audio').exists())
+
 
 class TestRoutes(unittest.TestCase):
     @classmethod
@@ -1945,6 +2039,59 @@ class TestBenchmarkScoring(unittest.TestCase):
         self.assertTrue(res_rank4['hit_top10'])
         self.assertFalse(res_rank4['hit_top3'])
         self.assertEqual(res_rank4['best_rank'], 4)
+
+        # Low-lexical-overlap, time-overlapping candidate hits via mapped_original time-overlap fallback
+        self.assertLess(
+            bench.text_overlap_score(short_cues[0]['text'], '완성 플레이팅 시식 장면'),
+            bench.OVERLAP_THRESHOLD,
+        )
+        hooks_time_fallback = [
+            {
+                'start_id': 99,
+                'end_id': 99,
+                'start': 28.5,
+                'end': 32.5,
+                'text': '완성 플레이팅 시식 장면',
+                'score': 90,
+                'kind': 'tasting_reaction',
+            },
+        ]
+        res_time_hit = bench.evaluate_hook_hit(short_cues, orig, hooks_time_fallback)
+        self.assertTrue(res_time_hit['hit_top10'])
+        self.assertTrue(res_time_hit['hit_top3'])
+        self.assertEqual(res_time_hit['best_rank'], 1)
+        self.assertTrue(res_time_hit['mapped_original']['matched'])
+        self.assertAlmostEqual(res_time_hit['mapped_original']['start_s'], 28.0)
+        self.assertAlmostEqual(res_time_hit['mapped_original']['end_s'], 33.0)
+
+        # Same low-lexical-overlap text at a non-overlapping time does not match
+        hooks_time_miss = [
+            {
+                'start_id': 99,
+                'end_id': 99,
+                'start': 1.0,
+                'end': 3.0,
+                'text': '완성 플레이팅 시식 장면',
+                'score': 90,
+                'kind': 'tasting_reaction',
+            },
+        ]
+        res_time_miss = bench.evaluate_hook_hit(short_cues, orig, hooks_time_miss)
+        self.assertFalse(res_time_miss['hit_top10'])
+
+        # 2-segment window search does not drift threshold when multiple windows beat single-seg best
+        segs_2win = [
+            {'id': 1, 'start_ms': 0, 'end_ms': 2000, 'text': '오늘 저녁은 불향 가득한 삼겹살 대파 마늘 양파 재료를 넉넉히 준비합니다'},
+            {'id': 2, 'start_ms': 2000, 'end_ms': 4000, 'text': '여기에 김치볶음밥 간장 설탕 계란 양념을 듬뿍 넣어 잘 섞어줍니다'},
+            {'id': 3, 'start_ms': 4000, 'end_ms': 6000, 'text': '팬에 불향 가득한 삼겹살 대파 마늘 양파 향을 충분히 강불로 내어줍니다'},
+            {'id': 4, 'start_ms': 6000, 'end_ms': 8000, 'text': '이제 김치볶음밥 간장 설탕 계란 노른자 향을 더해 마무리합니다'},
+        ]
+        mapped_2win = bench.map_cue_to_original(
+            '불향 가득한 삼겹살 김치볶음밥 대파 마늘 양파 간장 설탕 계란 노른자 참기름 완성 레시피',
+            segs_2win,
+        )
+        self.assertEqual(mapped_2win['ids'], [3, 4])
+        self.assertTrue(mapped_2win['matched'])
 
     def test_evaluate_hook_hit_failure_categories(self):
         from tests import recipe_compressor_benchmark as bench

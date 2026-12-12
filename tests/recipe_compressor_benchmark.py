@@ -201,12 +201,13 @@ def map_cue_to_original(
             }
 
     # Only widen to a 2-segment window if it meaningfully improves over the best single segment
+    min_improve_score = best['score'] + 0.08
     for i in range(n - 1):
         seg = original_segments[i]
         nxt = original_segments[i + 1]
         combined = f"{seg.get('text') or ''} {nxt.get('text') or ''}".strip()
         score2 = text_overlap_score(text, combined)
-        if score2 > best['score'] + 0.08:
+        if score2 > min_improve_score and score2 > best['score']:
             best = {
                 'score': score2,
                 'start_s': int(seg['start_ms']) / 1000.0,

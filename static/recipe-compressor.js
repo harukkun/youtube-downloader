@@ -41,7 +41,7 @@
     youtube_auto_vtt: 'YouTube 한국어 자동자막 (VTT)',
     youtube_manual_srt: 'YouTube 한국어 수동자막 (SRT)',
     youtube_auto_srt: 'YouTube 한국어 자동자막 (SRT)',
-    asr_local: '로컬 음성 인식(ASR)',
+    local_asr: '로컬 음성 인식(ASR)',
   };
 
   let state = null;
@@ -292,6 +292,7 @@
 
   async function _flushTimeDraftsUnlocked(excludeKey = '') {
     if (!state || state.busy || timeDrafts.size === 0) return;
+    const targetId = state.id;
     const hookDrafts = new Map();
     const recipeDrafts = new Map();
     const flushedEntries = [];
@@ -315,7 +316,8 @@
         recipeDrafts.has(item.id) ? { ...item, ...recipeDrafts.get(item.id) } : item,
       );
     }
-    const next = await api(`/jobs/${state.id}/candidates`, 'POST', payload);
+    const next = await api(`/jobs/${targetId}/candidates`, 'POST', payload);
+    if (!state || state.id !== targetId) return;
     for (const [key, draft] of flushedEntries) {
       if (timeDrafts.get(key) === draft) timeDrafts.delete(key);
     }
@@ -327,16 +329,18 @@
   function updateCandidateItem(group, id, updater, { deleting = false } = {}) {
     return enqueueMutation(async () => {
       if (!state || state.busy || busyTransitioning) return;
+      const targetId = state.id;
       const key = draftKey(group, id);
       if (deleting) {
         timeDrafts.delete(key);
       }
       await _flushTimeDraftsUnlocked(deleting ? key : '');
-      if (!state || state.busy || busyTransitioning) return;
+      if (!state || state.id !== targetId || state.busy || busyTransitioning) return;
       const list = group === 'hook' ? state.hooks : state.recipes;
       const updated = list.map(item => (item.id === id ? updater(item) : item));
       const payload = group === 'hook' ? { hooks: updated } : { recipes: updated };
-      const next = await api(`/jobs/${state.id}/candidates`, 'POST', payload);
+      const next = await api(`/jobs/${targetId}/candidates`, 'POST', payload);
+      if (!state || state.id !== targetId) return;
       apply(next);
     });
   }
@@ -344,6 +348,7 @@
   function saveCandidateTiming(group, id) {
     return enqueueMutation(async () => {
       if (!state || state.busy || busyTransitioning) return;
+      const targetId = state.id;
       const key = draftKey(group, id);
       const draft = timeDrafts.get(key);
       if (!draft) return;
@@ -354,19 +359,16 @@
         item.id === id ? { ...item, start, end } : item,
       );
       const next = await api(
-        `/jobs/${state.id}/candidates`,
+        `/jobs/${targetId}/candidates`,
         'POST',
         group === 'hook' ? { hooks: updated } : { recipes: updated },
       );
+      if (!state || state.id !== targetId) return;
       if (timeDrafts.get(key) === draft) timeDrafts.delete(key);
       hooksSignature = '';
       recipesSignature = '';
       apply(next);
     });
-  }
-
-  function flushTimeDrafts() {
-    return enqueueMutation(() => _flushTimeDraftsUnlocked());
   }
 
   function renderCandidateList(targetId, group, items, busy) {
@@ -488,9 +490,12 @@
       playBtn.dataset.rcPlayGroup = group;
       playBtn.disabled = !state?.video_ready;
       playBtn.onclick = action(async () => {
+        const targetId = state?.id;
+        if (!targetId) return;
         if (timeDrafts.has(key)) {
           await saveCandidateTiming(group, item.id);
         }
+        if (!state || state.id !== targetId) return;
         const latestList = group === 'hook' ? state.hooks : state.recipes;
         const latest = latestList.find(c => c.id === item.id) || item;
         playSegment(group, latest);
@@ -583,6 +588,7 @@
     openBtn.id = 'rcOpenCapcut';
     openBtn.disabled = job.busy || !job.capcut_ready;
     openBtn.onclick = action(async () => {
+      const targetId = job.id;
       openBtn.disabled = true;
       capcutIsError = false;
       capcutMessage = '캡컷에 프로젝트를 등록하는 중…';
@@ -592,7 +598,8 @@
         statusNode.textContent = capcutMessage;
       }
       try {
-        const res = await api(`/jobs/${job.id}/open-capcut`, 'POST', {});
+        const res = await api(`/jobs/${targetId}/open-capcut`, 'POST', {});
+        if (!state || state.id !== targetId) return;
         const msg = res.message || '';
         const pname = res.project_name || '';
         capcutMessage = msg && pname && !msg.includes(pname)
@@ -600,9 +607,11 @@
           : (msg || (pname ? `캡컷 프로젝트 준비 완료: ${pname}` : '캡컷을 열었습니다.'));
         capcutIsError = false;
       } catch (err) {
+        if (!state || state.id !== targetId) return;
         capcutMessage = err.message;
         capcutIsError = true;
       } finally {
+        if (!state || state.id !== targetId) return;
         openBtn.disabled = !state || state.busy || !state.capcut_ready;
         const latestNode = $('rcCapcutStatus');
         if (latestNode) {
@@ -653,6 +662,7 @@
   }
 
   function apply(next, { syncInputs = false } = {}) {
+    const prevStatus = state?.status;
     const switched = !state || state.id !== next.id;
     if (switched) {
       timeDrafts.clear();
@@ -666,6 +676,9 @@
       lastServerError = '';
       activeSegment = null;
       if (mediaUrl) resetPlayer();
+    } else if (next.status === 'exporting' && prevStatus !== 'exporting') {
+      capcutMessage = '';
+      capcutIsError = false;
     }
 
     state = next;
@@ -843,7 +856,9 @@
   function addManual(group) {
     return enqueueMutation(async () => {
       if (!state || state.busy || busyTransitioning) return;
+      const targetId = state.id;
       await _flushTimeDraftsUnlocked();
+      if (!state || state.id !== targetId || state.busy || busyTransitioning) return;
       const rawStart = $('rcManualStart').value.trim();
       const rawEnd = $('rcManualEnd').value.trim();
       if (!rawStart || !rawEnd) {
@@ -855,12 +870,13 @@
         throw new Error('직접 추가할 시작·종료 시간을 올바르게 입력해주세요 (시작 < 종료).');
       }
       const text = $('rcManualText').value.trim();
-      const next = await api(`/jobs/${state.id}/manual-clip`, 'POST', {
+      const next = await api(`/jobs/${targetId}/manual-clip`, 'POST', {
         group,
         start: startVal,
         end: endVal,
         text,
       });
+      if (!state || state.id !== targetId) return;
       $('rcManualText').value = '';
       apply(next);
     });
@@ -890,18 +906,23 @@
 
   $('rcProjectTitle').addEventListener('change', action(() => enqueueMutation(async () => {
     if (!state || state.busy || busyTransitioning) return;
-    const next = await api(`/jobs/${state.id}/candidates`, 'POST', {
+    const targetId = state.id;
+    const next = await api(`/jobs/${targetId}/candidates`, 'POST', {
       project_title: $('rcProjectTitle').value.trim(),
     });
+    if (!state || state.id !== targetId) return;
     titleDirty = false;
     apply(next);
   })));
 
   $('rcCancel').addEventListener('click', action(async () => {
     if (!state) return;
+    const targetId = state.id;
     $('rcCancel').disabled = true;
-    await api(`/jobs/${state.id}/cancel`, 'POST', {});
-    const refreshed = await api(`/jobs/${state.id}`);
+    await api(`/jobs/${targetId}/cancel`, 'POST', {});
+    if (!state || state.id !== targetId) return;
+    const refreshed = await api(`/jobs/${targetId}`);
+    if (!state || state.id !== targetId) return;
     apply(refreshed);
   }));
 
@@ -911,12 +932,15 @@
 
   $('rcRefRecheck').addEventListener('click', action(() => enqueueMutation(async () => {
     if (!state || state.busy || busyTransitioning) return;
+    const targetId = state.id;
     busyTransitioning = true;
     try {
       await _flushTimeDraftsUnlocked();
-      const next = await api(`/jobs/${state.id}/reference`, 'POST', {
+      if (!state || state.id !== targetId || state.busy) return;
+      const next = await api(`/jobs/${targetId}/reference`, 'POST', {
         reference_text: $('rcRefText').value,
       });
+      if (!state || state.id !== targetId) return;
       refDirty = false;
       apply(next);
     } finally {
@@ -937,13 +961,18 @@
 
   $('rcSubmit').addEventListener('click', action(() => enqueueMutation(async () => {
     if (!state || state.busy || busyTransitioning) return;
+    const targetId = state.id;
     busyTransitioning = true;
     try {
       await _flushTimeDraftsUnlocked();
+      if (!state || state.id !== targetId || state.busy) return;
+      capcutMessage = '';
+      capcutIsError = false;
       const projectTitle = $('rcProjectTitle').value.trim();
-      const next = await api(`/jobs/${state.id}/export`, 'POST', {
+      const next = await api(`/jobs/${targetId}/export`, 'POST', {
         project_title: projectTitle || undefined,
       });
+      if (!state || state.id !== targetId) return;
       titleDirty = false;
       apply(next);
     } finally {

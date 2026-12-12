@@ -102,5 +102,5 @@ class Store:
                     continue
                 for name in ('audio', 'preview'):
                     shutil.rmtree(path.parent / name, ignore_errors=True)
-                if not state.get('capcut_ready'):
+                if not (state.get('capcut_ready') or state.get('capcut_source_pinned')):
                     shutil.rmtree(path.parent / 'source', ignore_errors=True)
