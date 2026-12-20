@@ -150,26 +150,38 @@
     </div>
 
     <div class="rc-candidates-col">
-      <section class="card">
+      <section class="card rc-candidate-card" id="rcHooksSection">
         <div class="rc-section-head">
           <h2>3-A. 후킹 후보</h2>
-          <span id="rcHookTotal" class="rc-total-pill">선택 0개 · 00:00.0</span>
+          <div class="rc-section-actions">
+            <span id="rcHookTotal" class="rc-total-pill">선택 0개 · 00:00.0</span>
+            <button type="button" id="rcHookToggleAll" class="ghost rc-head-btn" disabled>전체 선택</button>
+            <button type="button" id="rcHooksCollapse" class="ghost rc-head-btn rc-collapse-btn" aria-expanded="true" aria-controls="rcHooksBody">접기</button>
+          </div>
         </div>
-        <p class="hint">쇼츠 도입부에 쓸 감탄·호기심·추천 구간입니다. 0.1초 단위로 시작·종료를 다듬을 수 있습니다.</p>
-        <div id="rcHooksList" class="rc-list">
-          <div class="rc-empty">분석이 완료되면 후킹 후보가 표시됩니다.</div>
+        <div id="rcHooksBody" class="rc-section-body">
+          <p class="hint">쇼츠 도입부에 쓸 감탄·호기심·추천 구간입니다. 0.1초 단위로 시작·종료를 다듬을 수 있습니다.</p>
+          <div id="rcHooksList" class="rc-list">
+            <div class="rc-empty">분석이 완료되면 후킹 후보가 표시됩니다.</div>
+          </div>
         </div>
       </section>
 
-      <section class="card">
+      <section class="card rc-candidate-card" id="rcRecipesSection">
         <div class="rc-section-head">
           <h2>3-B. 핵심 레시피 후보</h2>
-          <span id="rcRecipeTotal" class="rc-total-pill">선택 0개 · 00:00.0 / 03:00</span>
+          <div class="rc-section-actions">
+            <span id="rcRecipeTotal" class="rc-total-pill">선택 0개 · 00:00.0 / 03:00</span>
+            <button type="button" id="rcRecipeToggleAll" class="ghost rc-head-btn" disabled>전체 선택</button>
+            <button type="button" id="rcRecipesCollapse" class="ghost rc-head-btn rc-collapse-btn" aria-expanded="true" aria-controls="rcRecipesBody">접기</button>
+          </div>
         </div>
-        <p class="hint">시간순 핵심 조리 구간입니다. 목표 길이 03:00 이내로 압축하며 참고 레시피 대조 결과가 반영됩니다.</p>
-        <div id="rcMissingBox" class="rc-missing-box" hidden></div>
-        <div id="rcRecipesList" class="rc-list">
-          <div class="rc-empty">분석이 완료되면 핵심 레시피 구간이 표시됩니다.</div>
+        <div id="rcRecipesBody" class="rc-section-body">
+          <p class="hint">시간순 핵심 조리 구간입니다. 목표 길이 03:00 이내로 압축하며 참고 레시피 대조 결과가 반영됩니다.</p>
+          <div id="rcMissingBox" class="rc-missing-box" hidden></div>
+          <div id="rcRecipesList" class="rc-list">
+            <div class="rc-empty">분석이 완료되면 핵심 레시피 구간이 표시됩니다.</div>
+          </div>
         </div>
       </section>
 

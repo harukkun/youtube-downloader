@@ -46,10 +46,45 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
   await page.locator('#rcRefDetails summary').click();
   assert.ok((await page.locator('#rcRefText').inputValue()).includes('고춧가루 1T'));
 
-  // 3. Play a segment in video preview player
+  // 3. Play a segment in video preview player and verify enlarged preview width
+  const playerBox = await page.locator('#rcPlayer').boundingBox();
+  assert.ok(playerBox && playerBox.width >= 550, `Expected enlarged #rcPlayer width >= 550px, got ${playerBox?.width}`);
   await page.locator('#rcHooksList .rc-item button').filter({ hasText: '구간 재생' }).first().click();
   await page.waitForFunction(() => document.getElementById('rcPlayer').readyState >= 2);
   await page.locator('#rcPlayer').evaluate(v => v.pause());
+
+  // 3b. Toggle all select/deselect and collapse/expand for 3-A (hooks) and 3-B (recipes)
+  await page.locator('#rcHookToggleAll').click();
+  await page.waitForFunction(() => document.getElementById('rcHookToggleAll').textContent === '전체 해제');
+  assert.equal(await page.locator('#rcHooksList .rc-item input[type="checkbox"]:checked').count(), hookCount);
+  await page.locator('#rcHookToggleAll').click();
+  await page.waitForFunction(() => document.getElementById('rcHookToggleAll').textContent === '전체 선택');
+  assert.equal(await page.locator('#rcHooksList .rc-item input[type="checkbox"]:checked').count(), 0);
+  await page.locator('#rcHooksList .rc-item input[type="checkbox"]').first().check();
+  await page.waitForFunction(() => document.querySelectorAll('#rcHooksList .rc-item input[type="checkbox"]:checked').length === 1);
+
+  await page.locator('#rcHooksCollapse').click();
+  assert.equal(await page.locator('#rcHooksBody').isVisible(), false);
+  assert.equal(await page.locator('#rcHooksCollapse').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#rcHooksCollapse').innerText(), '펼치기');
+  await page.locator('#rcHooksCollapse').click();
+  assert.equal(await page.locator('#rcHooksBody').isVisible(), true);
+  assert.equal(await page.locator('#rcHooksCollapse').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#rcHooksCollapse').innerText(), '접기');
+
+  await page.locator('#rcRecipeToggleAll').click();
+  await page.waitForFunction(() => document.getElementById('rcRecipeToggleAll').textContent === '전체 선택');
+  assert.equal(await page.locator('#rcRecipesList .rc-item input[type="checkbox"]:checked').count(), 0);
+  await page.locator('#rcRecipeToggleAll').click();
+  await page.waitForFunction(() => document.getElementById('rcRecipeToggleAll').textContent === '전체 해제');
+  assert.equal(await page.locator('#rcRecipesList .rc-item input[type="checkbox"]:checked').count(), recipeCountBefore);
+
+  await page.locator('#rcRecipesCollapse').click();
+  assert.equal(await page.locator('#rcRecipesBody').isVisible(), false);
+  assert.equal(await page.locator('#rcRecipesCollapse').getAttribute('aria-expanded'), 'false');
+  await page.locator('#rcRecipesCollapse').click();
+  assert.equal(await page.locator('#rcRecipesBody').isVisible(), true);
+  assert.equal(await page.locator('#rcRecipesCollapse').getAttribute('aria-expanded'), 'true');
 
   // 4. Add a manual range clip via UI -> added to recipe list and updates total duration without errors
   const recipeTotalBefore = await page.locator('#rcRecipeTotal').innerText();

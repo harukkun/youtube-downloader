@@ -1,5 +1,5 @@
 .rc-page {
-  max-width: 1280px;
+  max-width: 1480px;
   margin: 0 auto;
 }
 
@@ -39,6 +39,33 @@
 .rc-section-head h2 {
   margin: 0;
   font-size: 15.5px;
+}
+
+.rc-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rc-head-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.rc-collapse-btn::before {
+  content: "▾";
+  display: inline-block;
+  margin-right: 5px;
+}
+
+.rc-collapse-btn[aria-expanded="false"]::before {
+  content: "▸";
+}
+
+.rc-candidate-card.is-collapsed .rc-section-head {
+  margin-bottom: 0;
 }
 
 .rc-history-controls {
@@ -258,7 +285,7 @@
 
 .rc-workspace {
   display: grid;
-  grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
+  grid-template-columns: clamp(480px, 52%, 760px) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -278,7 +305,7 @@
 
 .rc-player-card video {
   width: 100%;
-  max-height: 360px;
+  max-height: 540px;
   background: #050608;
   border-radius: 10px;
   display: block;
@@ -287,7 +314,8 @@
 .rc-empty-video {
   border: 1px dashed var(--border);
   border-radius: 10px;
-  min-height: 170px;
+  aspect-ratio: 16 / 9;
+  min-height: 280px;
   display: grid;
   place-items: center;
   padding: 20px;
@@ -686,7 +714,7 @@
   display: none !important;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1020px) {
   .rc-workspace {
     grid-template-columns: 1fr;
   }
@@ -701,6 +729,10 @@
 @media (max-width: 560px) {
   body {
     padding: 16px 10px;
+  }
+
+  .rc-empty-video {
+    min-height: 190px;
   }
 
   .card {

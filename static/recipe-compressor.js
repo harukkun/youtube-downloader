@@ -251,15 +251,40 @@
     return { count, total };
   }
 
+  function syncToggleAllButton(buttonId, items, busy) {
+    const btn = $(buttonId);
+    if (!btn) return;
+    const hasItems = items.length > 0;
+    const allSelected = hasItems && items.every(item => Boolean(item.selected));
+    btn.disabled = !state || busy || !hasItems;
+    btn.textContent = allSelected ? '전체 해제' : '전체 선택';
+    btn.setAttribute('aria-pressed', String(allSelected));
+  }
+
+  function setSectionCollapsed(sectionId, bodyId, buttonId, collapsed) {
+    const section = $(sectionId);
+    const body = $(bodyId);
+    const btn = $(buttonId);
+    if (!section || !body || !btn) return;
+    body.hidden = collapsed;
+    section.classList.toggle('is-collapsed', collapsed);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.textContent = collapsed ? '펼치기' : '접기';
+  }
+
   function updateTotals() {
     const hooks = state?.hooks || [];
     const recipes = state?.recipes || [];
+    const busy = Boolean(state?.busy);
     const hookStats = getSelectedDuration(hooks);
     const recipeStats = getSelectedDuration(recipes);
 
     $('rcHookTotal').textContent = `선택 ${hookStats.count}개 · ${formatTime(hookStats.total)}`;
     $('rcRecipeTotal').textContent = `선택 ${recipeStats.count}개 · ${formatTime(recipeStats.total)} / 03:00`;
     $('rcRecipeTotal').classList.toggle('is-over', recipeStats.total > RECIPE_BUDGET_S + 0.05);
+
+    syncToggleAllButton('rcHookToggleAll', hooks, busy);
+    syncToggleAllButton('rcRecipeToggleAll', recipes, busy);
 
     const totalSelected = hookStats.count + recipeStats.count;
     $('rcSubmitCount').textContent = `선택된 클립 ${totalSelected}개 (후킹 ${hookStats.count} · 레시피 ${recipeStats.count})`;
@@ -338,6 +363,24 @@
       if (!state || state.id !== targetId || state.busy || busyTransitioning) return;
       const list = group === 'hook' ? state.hooks : state.recipes;
       const updated = list.map(item => (item.id === id ? updater(item) : item));
+      const payload = group === 'hook' ? { hooks: updated } : { recipes: updated };
+      const next = await api(`/jobs/${targetId}/candidates`, 'POST', payload);
+      if (!state || state.id !== targetId) return;
+      apply(next);
+    });
+  }
+
+  function toggleAllCandidates(group) {
+    return enqueueMutation(async () => {
+      if (!state || state.busy || busyTransitioning) return;
+      const targetId = state.id;
+      await _flushTimeDraftsUnlocked();
+      if (!state || state.id !== targetId || state.busy || busyTransitioning) return;
+      const list = group === 'hook' ? (state.hooks || []) : (state.recipes || []);
+      if (!list.length) return;
+      const allSelected = list.every(item => Boolean(item.selected));
+      const nextSelected = !allSelected;
+      const updated = list.map(item => ({ ...item, selected: nextSelected }));
       const payload = group === 'hook' ? { hooks: updated } : { recipes: updated };
       const next = await api(`/jobs/${targetId}/candidates`, 'POST', payload);
       if (!state || state.id !== targetId) return;
@@ -832,6 +875,8 @@
     $('rcAddHook').disabled = true;
     $('rcAddRecipe').disabled = true;
     $('rcMissingBox').hidden = true;
+    setSectionCollapsed('rcHooksSection', 'rcHooksBody', 'rcHooksCollapse', false);
+    setSectionCollapsed('rcRecipesSection', 'rcRecipesBody', 'rcRecipesCollapse', false);
     renderCandidateList('rcHooksList', 'hook', [], false);
     renderCandidateList('rcRecipesList', 'recipe', [], false);
     renderResults(null);
@@ -958,6 +1003,19 @@
 
   $('rcAddHook').addEventListener('click', action(() => addManual('hook')));
   $('rcAddRecipe').addEventListener('click', action(() => addManual('recipe')));
+
+  $('rcHookToggleAll').addEventListener('click', action(() => toggleAllCandidates('hook')));
+  $('rcRecipeToggleAll').addEventListener('click', action(() => toggleAllCandidates('recipe')));
+
+  $('rcHooksCollapse').addEventListener('click', () => {
+    const collapsed = !$('rcHooksBody').hidden;
+    setSectionCollapsed('rcHooksSection', 'rcHooksBody', 'rcHooksCollapse', collapsed);
+  });
+
+  $('rcRecipesCollapse').addEventListener('click', () => {
+    const collapsed = !$('rcRecipesBody').hidden;
+    setSectionCollapsed('rcRecipesSection', 'rcRecipesBody', 'rcRecipesCollapse', collapsed);
+  });
 
   $('rcSubmit').addEventListener('click', action(() => enqueueMutation(async () => {
     if (!state || state.busy || busyTransitioning) return;
