@@ -76,6 +76,9 @@ def export_clips(
     out_dir: Path,
     notify,
     cancelled=lambda: False,
+    *,
+    include_source: bool = False,
+    project_name: str = '',
 ) -> dict:
     """Encode selected hook and recipe clips to MP4s, manifest.json, and clips.zip."""
     source = Path(source_path)
@@ -92,6 +95,25 @@ def export_clips(
     clips_dir = out / 'clips'
     shutil.rmtree(clips_dir, ignore_errors=True)
     clips_dir.mkdir(parents=True, exist_ok=True)
+
+    source_dir = out / 'source'
+    shutil.rmtree(source_dir, ignore_errors=True)
+    exported_source_path: Path | None = None
+    source_record: dict | None = None
+    if include_source:
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_suffix = source.suffix.lower() or '.mp4'
+        base_name = sanitize_name(project_name, fallback='youtube_source')
+        source_filename = f'{base_name}_원본{source_suffix}'
+        exported_source_path = source_dir / source_filename
+        try:
+            os.link(source, exported_source_path)
+        except OSError:
+            shutil.copy2(source, exported_source_path)
+        source_record = {
+            'filename': source_filename,
+            'relative_path': f'source/{source_filename}',
+        }
 
     exported_clips: list[dict] = []
     manifest_records: list[dict] = []
@@ -126,9 +148,12 @@ def export_clips(
     manifest_path = out / 'manifest.json'
     manifest_payload = {
         'source': source.name,
+        'include_source': bool(include_source),
         'clip_count': len(manifest_records),
         'clips': manifest_records,
     }
+    if source_record is not None:
+        manifest_payload['source_export'] = source_record
     manifest_tmp = out / f'.manifest_{uuid.uuid4().hex}.tmp'
     manifest_tmp.write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding='utf-8')
     os.replace(manifest_tmp, manifest_path)
@@ -139,6 +164,14 @@ def export_clips(
         archive.write(manifest_path, 'manifest.json')
         for record in manifest_records:
             archive.write(clips_dir / record['filename'], record['relative_path'])
+        if include_source and exported_source_path is not None and source_record is not None:
+            _check_cancelled(cancelled)
+            _emit_notify(notify, '원본 영상을 ZIP에 포함하는 중...')
+            archive.write(
+                exported_source_path,
+                source_record['relative_path'],
+                compress_type=zipfile.ZIP_STORED,
+            )
     os.replace(zip_tmp, zip_path)
 
     _emit_notify(notify, f'클립 {total}개 내보내기 완료')
@@ -146,6 +179,9 @@ def export_clips(
         'clips': exported_clips,
         'zip_path': zip_path,
         'manifest_path': manifest_path,
+        'include_source': bool(include_source),
+        'source_path': exported_source_path,
+        'source_filename': source_record['filename'] if source_record else '',
     }
 
 

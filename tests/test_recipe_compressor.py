@@ -1001,6 +1001,8 @@ class TestExport(unittest.TestCase):
             self.assertEqual(len(exported['clips']), 4)
             self.assertTrue(exported['manifest_path'].is_file())
             self.assertTrue(exported['zip_path'].is_file())
+            self.assertFalse(exported['include_source'])
+            self.assertIsNone(exported['source_path'])
             self.assertTrue(notifications)
 
             expected_groups = ['hook', 'hook', 'recipe', 'recipe']
@@ -1104,6 +1106,49 @@ class TestExport(unittest.TestCase):
             self.assertNotEqual(res2['draft_id'], res1['draft_id'])
             meta2 = json.loads((Path(res2['draft_dir']) / 'draft_meta_info.json').read_text(encoding='utf-8'))
             self.assertEqual(meta2['draft_id'], res2['draft_id'])
+
+    def test_export_clips_include_source_toggle(self):
+        import zipfile
+        from recipe_compressor.export import export_clips
+
+        hooks = [{'start': 0.0, 'end': 1.5, 'reason': '도입부', 'text': '맛있어요'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / 'exports'
+            with_source = export_clips(
+                self.source_video,
+                hooks,
+                [],
+                out_dir,
+                notify=lambda _m: None,
+                include_source=True,
+                project_name='참치 무조림',
+            )
+            self.assertTrue(with_source['include_source'])
+            self.assertEqual(with_source['source_filename'], '참치 무조림_원본.mp4')
+            self.assertTrue(Path(with_source['source_path']).is_file())
+            manifest = json.loads(with_source['manifest_path'].read_text(encoding='utf-8'))
+            self.assertTrue(manifest['include_source'])
+            self.assertEqual(manifest['source_export']['relative_path'], 'source/참치 무조림_원본.mp4')
+            with zipfile.ZipFile(with_source['zip_path'], 'r') as zf:
+                self.assertIn('source/참치 무조림_원본.mp4', zf.namelist())
+
+            without_source = export_clips(
+                self.source_video,
+                hooks,
+                [],
+                out_dir,
+                notify=lambda _m: None,
+                include_source=False,
+                project_name='참치 무조림',
+            )
+            self.assertFalse(without_source['include_source'])
+            self.assertIsNone(without_source['source_path'])
+            self.assertFalse((out_dir / 'source').exists())
+            manifest2 = json.loads(without_source['manifest_path'].read_text(encoding='utf-8'))
+            self.assertFalse(manifest2['include_source'])
+            self.assertNotIn('source_export', manifest2)
+            with zipfile.ZipFile(without_source['zip_path'], 'r') as zf:
+                self.assertFalse(any(name.startswith('source/') for name in zf.namelist()))
 
     def test_capcut_falls_back_to_cut_clips_when_source_ref_fails(self):
         from auto_edit.capcut import read_draft, save_result as real_save_result
@@ -1976,6 +2021,17 @@ class TestRoutes(unittest.TestCase):
             self.assertEqual(export_res.status_code, 202)
             exported = self._poll_job(job_id, lambda j: not j['busy'] and j['status'] == 'exported')
             self.assertTrue(exported['capcut_ready'])
+            self.assertFalse(exported['export']['include_source'])
+            self.assertFalse(exported['export']['source_ready'])
+
+            no_src_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/source')
+            self.assertEqual(no_src_res.status_code, 404)
+
+            bad_opt_res = self.client.post(
+                f'/api/recipe-compressor/jobs/{job_id}/export',
+                json={'include_source': 'yes'},
+            )
+            self.assertEqual(bad_opt_res.status_code, 400)
 
             zip_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/zip')
             self.assertEqual(zip_res.status_code, 200)
@@ -1983,6 +2039,29 @@ class TestRoutes(unittest.TestCase):
             zip_res.close()
             with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
                 self.assertIn('manifest.json', zf.namelist())
+                self.assertFalse(any(name.startswith('source/') for name in zf.namelist()))
+
+            export_with_src_res = self.client.post(
+                f'/api/recipe-compressor/jobs/{job_id}/export',
+                json={'include_source': True},
+            )
+            self.assertEqual(export_with_src_res.status_code, 202)
+            exported_with_src = self._poll_job(job_id, lambda j: not j['busy'] and j['status'] == 'exported')
+            self.assertTrue(exported_with_src['export']['include_source'])
+            self.assertTrue(exported_with_src['export']['source_ready'])
+            self.assertTrue(exported_with_src['export']['source_filename'].endswith('_원본.mp4'))
+
+            src_dl_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/source')
+            self.assertEqual(src_dl_res.status_code, 200)
+            self.assertGreater(len(src_dl_res.data), 0)
+            src_dl_res.close()
+
+            zip_with_src_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/zip')
+            self.assertEqual(zip_with_src_res.status_code, 200)
+            zip_with_src_bytes = zip_with_src_res.data
+            zip_with_src_res.close()
+            with zipfile.ZipFile(io.BytesIO(zip_with_src_bytes)) as zf:
+                self.assertTrue(any(name.startswith('source/') and name.endswith('_원본.mp4') for name in zf.namelist()))
 
             draft_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/draft')
             self.assertEqual(draft_res.status_code, 200)

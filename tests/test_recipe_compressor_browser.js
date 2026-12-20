@@ -159,11 +159,13 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
   });
   assert.ok((await page.locator('#rcRecipesList').innerText()).includes('수동 추가 양념 설명'));
 
-  // 5. Edit #rcProjectTitle and immediately click #rcSubmit (blur + click race must not cause 400 error)
+  // 5. Edit #rcProjectTitle, toggle #rcIncludeSource, and immediately click #rcSubmit
+  await page.locator('#rcIncludeSource').check();
   await page.locator('#rcProjectTitle').fill('참치 무조림 최종');
   await page.locator('#rcSubmit').click();
   await page.locator('#rcResults a[href*="/clips/"]').first().waitFor({ state: 'visible', timeout: 30000 });
   await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
+  await page.locator('#rcResults a[href*="/source"]').waitFor({ state: 'visible' });
   await page.locator('#rcResults a[href*="/draft"]').waitFor({ state: 'visible' });
   await page.locator('#rcOpenCapcut').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#rcError').isVisible(), false, 'Expected no 400 error after title edit + immediate submit');
@@ -182,7 +184,9 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
     recipeCountBefore + 1,
   );
   assert.equal(await page.locator('#rcProjectTitle').inputValue(), '참치 무조림 최종');
+  assert.equal(await page.locator('#rcIncludeSource').isChecked(), true);
   await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
+  await page.locator('#rcResults a[href*="/source"]').waitFor({ state: 'visible' });
 
   await page.goto(`${base}/recipe-compressor`);
   await page.waitForFunction(
@@ -190,7 +194,9 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
     recipeCountBefore + 1,
   );
   assert.equal(await page.locator('#rcProjectTitle').inputValue(), '참치 무조림 최종');
+  assert.equal(await page.locator('#rcIncludeSource').isChecked(), true);
   await page.locator('#rcResults a[href*="/zip"]').waitFor({ state: 'visible' });
+  await page.locator('#rcResults a[href*="/source"]').waitFor({ state: 'visible' });
 
   // 7. Mobile viewport (390px) has zero horizontal overflow
   await page.setViewportSize({ width: 390, height: 844 });

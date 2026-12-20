@@ -145,7 +145,14 @@ def install(app, llm, settings_fn):
     @guarded
     def export_job(ident):
         data = body(required=False)
-        state = service().start_export(valid_id(ident), project_title=data.get('project_title'))
+        include_source = data.get('include_source', False)
+        if not isinstance(include_source, bool):
+            raise ValueError('원본 영상 포함 옵션 값이 올바르지 않습니다.')
+        state = service().start_export(
+            valid_id(ident),
+            project_title=data.get('project_title'),
+            include_source=include_source,
+        )
         return jsonify(state), 202
 
     @bp.post('/api/recipe-compressor/jobs/<ident>/open-capcut')
@@ -178,5 +185,11 @@ def install(app, llm, settings_fn):
     def download_draft(ident):
         path = service().draft_json_path(valid_id(ident))
         return send_file(path, as_attachment=True, download_name='draft_content.json')
+
+    @bp.get('/api/recipe-compressor/jobs/<ident>/source')
+    @guarded
+    def download_exported_source(ident):
+        path = service().exported_source_path(valid_id(ident))
+        return send_file(path, as_attachment=True, download_name=path.name)
 
     app.register_blueprint(bp)

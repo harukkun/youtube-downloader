@@ -616,13 +616,10 @@
 
     const head = el('div', undefined, 'rc-result-head');
     head.append(el('strong', `캡컷 프로젝트: ${exp.project_name || job.project_title || '레시피 압축'}`));
-    head.append(
-      el(
-        'span',
-        `16:9 타임라인 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개`,
-        'rc-meta',
-      ),
-    );
+    const metaLabel = exp.include_source && exp.source_ready
+      ? `16:9 타임라인 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개 · 원본 영상 포함`
+      : `16:9 타임라인 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개`;
+    head.append(el('span', metaLabel, 'rc-meta'));
     target.append(head);
 
     const actions = el('div', undefined, 'rc-result-actions');
@@ -669,6 +666,12 @@
       const zipLink = el('a', 'clips.zip 다운로드 ↓', 'rc-dl-btn');
       zipLink.href = `/api/recipe-compressor/jobs/${job.id}/zip`;
       actions.append(zipLink);
+    }
+
+    if (exp.include_source && exp.source_ready) {
+      const sourceLink = el('a', '원본 영상 다운로드 ↓', 'rc-dl-btn');
+      sourceLink.href = `/api/recipe-compressor/jobs/${job.id}/source`;
+      actions.append(sourceLink);
     }
 
     if (exp.draft_ready) {
@@ -735,6 +738,7 @@
     }
     if (syncInputs || switched) {
       $('rcUrl').value = state.url || '';
+      $('rcIncludeSource').checked = Boolean(state.export?.include_source);
     }
 
     const busy = Boolean(state.busy);
@@ -799,6 +803,7 @@
     $('rcStart').disabled = busy;
     $('rcHistory').disabled = busy;
     $('rcNewJob').disabled = busy;
+    $('rcIncludeSource').disabled = busy;
     const canManual = Boolean(state && !busy && state.duration > 0);
     $('rcAddHook').disabled = !canManual;
     $('rcAddRecipe').disabled = !canManual;
@@ -874,6 +879,8 @@
     $('rcRefRecheck').disabled = true;
     $('rcAddHook').disabled = true;
     $('rcAddRecipe').disabled = true;
+    $('rcIncludeSource').checked = false;
+    $('rcIncludeSource').disabled = false;
     $('rcMissingBox').hidden = true;
     setSectionCollapsed('rcHooksSection', 'rcHooksBody', 'rcHooksCollapse', false);
     setSectionCollapsed('rcRecipesSection', 'rcRecipesBody', 'rcRecipesCollapse', false);
@@ -1029,6 +1036,7 @@
       const projectTitle = $('rcProjectTitle').value.trim();
       const next = await api(`/jobs/${targetId}/export`, 'POST', {
         project_title: projectTitle || undefined,
+        include_source: Boolean($('rcIncludeSource').checked),
       });
       if (!state || state.id !== targetId) return;
       titleDirty = false;

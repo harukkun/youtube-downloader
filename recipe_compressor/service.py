@@ -212,6 +212,9 @@ class Service:
                 'draft_id': str(export_raw.get('draft_id') or ''),
                 'duration_us': int(export_raw.get('duration_us', 0) or 0),
                 'clip_count': int(export_raw.get('clip_count', 0) or 0),
+                'include_source': bool(export_raw.get('include_source', False)),
+                'source_ready': bool(export_raw.get('source_ready', False)),
+                'source_filename': str(export_raw.get('source_filename') or ''),
                 'zip_ready': bool(export_raw.get('zip_ready', False)),
                 'draft_ready': bool(export_raw.get('draft_ready', False)),
                 'clips': [
@@ -958,9 +961,16 @@ class Service:
             adjusted.append({**clip, 'start': start, 'end': end})
         return adjusted
 
-    def start_export(self, ident: str, project_title: str | None = None) -> dict:
+    def start_export(
+        self,
+        ident: str,
+        project_title: str | None = None,
+        *,
+        include_source: bool = False,
+    ) -> dict:
         """Validate selection and launch background MP4/ZIP + CapCut export."""
         ident = valid_id(ident)
+        include_source_flag = bool(include_source)
         with self.store.lock:
             state = self.store.read(ident)
             if state.get('busy'):
@@ -994,7 +1004,7 @@ class Service:
 
         threading.Thread(
             target=self._run_export,
-            args=(ident, selected_hooks, selected_recipes, resolved_title, cancel_event),
+            args=(ident, selected_hooks, selected_recipes, resolved_title, include_source_flag, cancel_event),
             daemon=True,
         ).start()
         return self._public(state)
@@ -1005,6 +1015,7 @@ class Service:
         selected_hooks: list[dict],
         selected_recipes: list[dict],
         project_title: str,
+        include_source: bool,
         cancel_event: threading.Event,
     ) -> None:
         try:
@@ -1017,6 +1028,7 @@ class Service:
 
             _check_cancelled(cancel_event, '내보내기를 취소했습니다.')
             out_dir = self.store.directory('jobs', ident) / 'exports'
+            clean_name = export.sanitize_name(project_title)
             exported = export.export_clips(
                 source_path,
                 hooks_to_export,
@@ -1024,12 +1036,13 @@ class Service:
                 out_dir,
                 notify=lambda msg: self._safe_update(ident, message=str(msg)),
                 cancelled=cancel_event.is_set,
+                include_source=include_source,
+                project_name=clean_name,
             )
 
             _check_cancelled(cancel_event, '내보내기를 취소했습니다.')
             self.store.update(ident, message='캡컷(CapCut) 프로젝트 생성 중...')
             draft_root = self.store.directory('jobs', ident) / 'capcut'
-            clean_name = export.sanitize_name(project_title)
             draft_res = export.build_capcut_draft(
                 source_path,
                 exported['clips'],
@@ -1043,6 +1056,8 @@ class Service:
                 {k: v for k, v in clip.items() if k != 'path'}
                 for clip in exported['clips']
             ]
+            exported_source = exported.get('source_path')
+            source_ready = bool(include_source and exported_source and Path(exported_source).is_file())
             export_info = {
                 'exported_at': time.time(),
                 'project_name': draft_res['project_name'],
@@ -1050,10 +1065,18 @@ class Service:
                 'draft_id': draft_res['draft_id'],
                 'duration_us': int(draft_res['duration_us']),
                 'clip_count': len(safe_clips),
+                'include_source': bool(include_source),
+                'source_ready': source_ready,
+                'source_filename': str(exported.get('source_filename') or '') if source_ready else '',
                 'zip_ready': Path(exported['zip_path']).is_file(),
                 'draft_ready': (Path(draft_res['draft_dir']) / 'draft_content.json').is_file(),
                 'clips': safe_clips,
             }
+            done_msg = (
+                f'내보내기 완료 · 클립 {len(safe_clips)}개, 원본 영상 및 캡컷 프로젝트 준비됨'
+                if source_ready
+                else f'내보내기 완료 · 클립 {len(safe_clips)}개 및 캡컷 프로젝트 준비됨'
+            )
             self.store.update(
                 ident,
                 status='exported',
@@ -1063,7 +1086,7 @@ class Service:
                 export=export_info,
                 error='',
                 last_media_use=time.time(),
-                message=f'내보내기 완료 · 클립 {len(safe_clips)}개 및 캡컷 프로젝트 준비됨',
+                message=done_msg,
             )
         except InterruptedError as exc:
             self._safe_update(
@@ -1146,3 +1169,27 @@ class Service:
         if not path.is_file():
             raise FileNotFoundError('캡컷 프로젝트 파일을 찾을 수 없습니다. 먼저 내보내기를 완료해주세요.')
         return path
+
+    def exported_source_path(self, ident: str) -> Path:
+        """Return the exported original source video path when include_source was enabled."""
+        ident = valid_id(ident)
+        state = self.store.read(ident)
+        export_info = state.get('export') or {}
+        filename = export_info.get('source_filename')
+        if not export_info.get('include_source') or not isinstance(filename, str) or not filename:
+            raise FileNotFoundError('원본 영상이 포함된 내보내기 결과가 없습니다.')
+        if (
+            filename in ('.', '..')
+            or Path(filename).name != filename
+            or '/' in filename
+            or '\\' in filename
+        ):
+            raise ValueError('잘못된 원본 영상 파일명입니다.')
+        source_dir = (self.store.directory('jobs', ident) / 'exports' / 'source').resolve()
+        target = (source_dir / filename).resolve()
+        if target.parent != source_dir:
+            raise ValueError('잘못된 원본 영상 파일명입니다.')
+        if not target.is_file():
+            raise FileNotFoundError('추출된 원본 영상 파일을 찾을 수 없습니다. 다시 내보내주세요.')
+        self.store.update(ident, last_media_use=time.time())
+        return target

@@ -599,6 +599,10 @@
   font-size: 14.5px;
 }
 
+.rc-export-option {
+  margin-top: 6px;
+}
+
 .rc-results {
   display: flex;
   flex-direction: column;
