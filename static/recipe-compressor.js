@@ -57,6 +57,8 @@
   let capcutMessage = '';
   let capcutIsError = false;
   let lastServerError = '';
+  let savedDownloadDir = '';
+  let lastSavedPath = '';
   let mutationQueue = Promise.resolve();
   let busyTransitioning = false;
   const timeDrafts = new Map();
@@ -584,6 +586,41 @@
     box.append(list);
   }
 
+  function setDirMsg(text, kind = '') {
+    const node = $('rcDownloadDirMsg');
+    if (!node) return;
+    node.textContent = text;
+    node.className = 'rc-dir-msg' + (kind ? ` is-${kind}` : '');
+  }
+
+  async function loadDownloadSettings() {
+    const res = await api('/settings');
+    savedDownloadDir = res.download_dir || '';
+    const input = $('rcDownloadDir');
+    if (input) input.value = savedDownloadDir;
+  }
+
+  function bindDownloadLink(linkEl, jobId, kind, filename = '') {
+    linkEl.addEventListener('click', async event => {
+      const dir = ($('rcDownloadDir')?.value || '').trim();
+      if (!dir) return;
+      event.preventDefault();
+      clearError();
+      setDirMsg('선택한 경로에 파일을 저장하는 중…');
+      try {
+        const res = await api(`/jobs/${jobId}/save`, 'POST', {
+          kind,
+          filename: filename || undefined,
+          directory: dir,
+        });
+        lastSavedPath = res.saved_path || '';
+        setDirMsg(`저장 완료: ${res.saved_path}`, 'ok');
+      } catch (err) {
+        setDirMsg(err?.message || String(err), 'err');
+      }
+    });
+  }
+
   function renderResults(job) {
     const target = $('rcResults');
     target.replaceChildren();
@@ -665,18 +702,21 @@
     if (exp.zip_ready) {
       const zipLink = el('a', 'clips.zip 다운로드 ↓', 'rc-dl-btn');
       zipLink.href = `/api/recipe-compressor/jobs/${job.id}/zip`;
+      bindDownloadLink(zipLink, job.id, 'zip');
       actions.append(zipLink);
     }
 
     if (exp.include_source && exp.source_ready) {
       const sourceLink = el('a', '원본 영상 다운로드 ↓', 'rc-dl-btn');
       sourceLink.href = `/api/recipe-compressor/jobs/${job.id}/source`;
+      bindDownloadLink(sourceLink, job.id, 'source');
       actions.append(sourceLink);
     }
 
     if (exp.draft_ready) {
       const draftLink = el('a', 'draft_content.json ↓', 'rc-dl-btn');
       draftLink.href = `/api/recipe-compressor/jobs/${job.id}/draft`;
+      bindDownloadLink(draftLink, job.id, 'draft');
       actions.append(draftLink);
     }
     target.append(actions);
@@ -695,6 +735,7 @@
         top.append(el('span', grpLabel, 'rc-tag'));
         const a = el('a', `${clip.filename} · MP4 ↓`);
         a.href = `/api/recipe-compressor/jobs/${job.id}/clips/${encodeURIComponent(clip.filename)}`;
+        bindDownloadLink(a, job.id, 'clip', clip.filename);
         top.append(a);
         li.append(top);
         const infoParts = [];
@@ -1057,6 +1098,73 @@
     resetToNewJob();
   });
 
+  $('rcDownloadDir').addEventListener('input', () => {
+    const val = $('rcDownloadDir').value.trim();
+    setDirMsg(val !== savedDownloadDir ? '변경됨 · 저장을 눌러 적용하세요' : '');
+  });
+
+  $('rcDownloadDir').addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      $('rcSaveDir').click();
+    }
+  });
+
+  $('rcSaveDir').addEventListener('click', async () => {
+    const btn = $('rcSaveDir');
+    btn.disabled = true;
+    try {
+      const res = await api('/settings', 'POST', { download_dir: $('rcDownloadDir').value });
+      savedDownloadDir = res.download_dir || '';
+      $('rcDownloadDir').value = savedDownloadDir;
+      lastSavedPath = '';
+      setDirMsg(
+        savedDownloadDir
+          ? `저장 위치가 변경되었습니다: ${savedDownloadDir}`
+          : '브라우저 기본 다운로드 폴더를 사용하도록 설정했습니다.',
+        'ok',
+      );
+    } catch (err) {
+      setDirMsg(err?.message || String(err), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('rcChooseDir').addEventListener('click', async () => {
+    const btn = $('rcChooseDir');
+    btn.disabled = true;
+    setDirMsg('폴더 선택 창이 열렸습니다. (다른 창 뒤에 있을 수 있어요)');
+    try {
+      const res = await api('/choose-folder', 'POST', {});
+      if (res.cancelled) {
+        setDirMsg('');
+        return;
+      }
+      savedDownloadDir = res.download_dir || '';
+      $('rcDownloadDir').value = savedDownloadDir;
+      lastSavedPath = '';
+      setDirMsg(`저장 위치가 변경되었습니다: ${savedDownloadDir}`, 'ok');
+    } catch (err) {
+      setDirMsg(err?.message || String(err), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('rcOpenDir').addEventListener('click', async () => {
+    const btn = $('rcOpenDir');
+    btn.disabled = true;
+    try {
+      const res = await api('/open-folder', 'POST', { path: lastSavedPath || undefined });
+      if (res.opened) setDirMsg(`폴더를 열었습니다: ${res.opened}`, 'ok');
+    } catch (err) {
+      setDirMsg(err?.message || String(err), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Video player loop & state listeners
   const player = $('rcPlayer');
   for (const evt of ['play', 'pause', 'ended', 'emptied']) {
@@ -1082,7 +1190,7 @@
 
   // Initial load: restore job from ?job= or localStorage
   (async () => {
-    await loadHistory();
+    await Promise.all([loadHistory(), loadDownloadSettings()]);
     const initialId = new URLSearchParams(location.search).get('job') || localStorage.getItem(STORAGE_KEY);
     if (initialId) {
       try {

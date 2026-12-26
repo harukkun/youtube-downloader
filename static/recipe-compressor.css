@@ -609,6 +609,48 @@
   gap: 12px;
 }
 
+.rc-dir-box {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rc-dir-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.rc-dir-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.rc-dir-row button {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.rc-dir-msg {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.rc-dir-msg.is-ok {
+  color: var(--ok);
+}
+
+.rc-dir-msg.is-err {
+  color: var(--err);
+}
+
 .rc-result-head {
   display: flex;
   flex-direction: column;

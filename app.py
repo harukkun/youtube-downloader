@@ -2890,6 +2890,9 @@ install_recipe_compressor(
     app,
     lambda *args: llm_structured(*args),
     lambda: {k: get_recipe_settings()[k] for k in ("backend", "model")},
+    default_download_dir_fn=get_download_dir,
+    choose_folder_fn=choose_folder_dialog,
+    reveal_path_fn=reveal_in_file_manager,
 )
 
 from subtitle_review.routes import install as install_subtitle_review

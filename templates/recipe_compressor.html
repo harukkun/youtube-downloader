@@ -141,6 +141,18 @@
           <h2>4. 추출 결과 &amp; 캡컷</h2>
           <span id="rcResultSummary" class="rc-meta"></span>
         </div>
+        <div class="rc-dir-box">
+          <label class="rc-label" for="rcDownloadDir">
+            다운로드 저장 경로 <span>비워두면 브라우저 기본 다운로드 폴더를 사용합니다</span>
+          </label>
+          <div class="rc-dir-row">
+            <input id="rcDownloadDir" type="text" placeholder="예: /Users/이름/Downloads/YouTube" autocomplete="off">
+            <button type="button" id="rcChooseDir" class="secondary">폴더 선택</button>
+            <button type="button" id="rcSaveDir" class="ghost">저장</button>
+            <button type="button" id="rcOpenDir" class="ghost">폴더 열기</button>
+          </div>
+          <p id="rcDownloadDirMsg" class="rc-dir-msg" role="status"></p>
+        </div>
         <div id="rcResults" class="rc-results" aria-live="polite">
           <p class="rc-empty">선택한 클립을 추출하면 개별 MP4, 전체 ZIP, 캡컷 프로젝트가 이곳에 준비됩니다.</p>
         </div>

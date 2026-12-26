@@ -2063,6 +2063,71 @@ class TestRoutes(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(zip_with_src_bytes)) as zf:
                 self.assertTrue(any(name.startswith('source/') and name.endswith('_원본.mp4') for name in zf.namelist()))
 
+            # Download path settings & direct save to configured folder
+            with tempfile.TemporaryDirectory() as dl_tmp:
+                bad_dir_res = self.client.post(
+                    '/api/recipe-compressor/settings',
+                    json={'download_dir': 'relative/path'},
+                )
+                self.assertEqual(bad_dir_res.status_code, 400)
+
+                set_dir_res = self.client.post(
+                    '/api/recipe-compressor/settings',
+                    json={'download_dir': dl_tmp},
+                )
+                self.assertEqual(set_dir_res.status_code, 200)
+                self.assertEqual(set_dir_res.get_json()['download_dir'], dl_tmp)
+
+                get_dir_res = self.client.get('/api/recipe-compressor/settings')
+                self.assertEqual(get_dir_res.status_code, 200)
+                self.assertEqual(get_dir_res.get_json()['download_dir'], dl_tmp)
+
+                save_zip_res = self.client.post(
+                    f'/api/recipe-compressor/jobs/{job_id}/save',
+                    json={'kind': 'zip'},
+                )
+                self.assertEqual(save_zip_res.status_code, 200)
+                saved_zip = Path(save_zip_res.get_json()['saved_path'])
+                self.assertTrue(saved_zip.is_file())
+                self.assertEqual(saved_zip.parent, Path(dl_tmp))
+
+                save_src_res = self.client.post(
+                    f'/api/recipe-compressor/jobs/{job_id}/save',
+                    json={'kind': 'source'},
+                )
+                self.assertEqual(save_src_res.status_code, 200)
+                saved_src = Path(save_src_res.get_json()['saved_path'])
+                self.assertTrue(saved_src.is_file())
+                self.assertTrue(saved_src.name.endswith('_원본.mp4'))
+
+                save_draft_res = self.client.post(
+                    f'/api/recipe-compressor/jobs/{job_id}/save',
+                    json={'kind': 'draft'},
+                )
+                self.assertEqual(save_draft_res.status_code, 200)
+                self.assertTrue(Path(save_draft_res.get_json()['saved_path']).is_file())
+
+                first_clip_name = exported_with_src['export']['clips'][0]['filename']
+                save_clip_res = self.client.post(
+                    f'/api/recipe-compressor/jobs/{job_id}/save',
+                    json={'kind': 'clip', 'filename': first_clip_name},
+                )
+                self.assertEqual(save_clip_res.status_code, 200)
+                self.assertTrue(Path(save_clip_res.get_json()['saved_path']).is_file())
+
+                bad_kind_res = self.client.post(
+                    f'/api/recipe-compressor/jobs/{job_id}/save',
+                    json={'kind': 'invalid'},
+                )
+                self.assertEqual(bad_kind_res.status_code, 400)
+
+                clear_dir_res = self.client.post(
+                    '/api/recipe-compressor/settings',
+                    json={'download_dir': ''},
+                )
+                self.assertEqual(clear_dir_res.status_code, 200)
+                self.assertEqual(clear_dir_res.get_json()['download_dir'], '')
+
             draft_res = self.client.get(f'/api/recipe-compressor/jobs/{job_id}/draft')
             self.assertEqual(draft_res.status_code, 200)
             draft_json = json.loads(draft_res.data.decode('utf-8'))

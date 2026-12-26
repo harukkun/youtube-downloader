@@ -1,7 +1,10 @@
 """Background job orchestration service for the recipe compressor workflow."""
 import copy
 import hashlib
+import json
 import math
+import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -178,14 +181,86 @@ def _materialize_recipe(
 class Service:
     """Orchestrates parallel download, 2-track analysis, curation, recheck, and export."""
 
-    def __init__(self, root: str | Path, llm, settings_fn):
+    def __init__(
+        self,
+        root: str | Path,
+        llm,
+        settings_fn,
+        *,
+        default_download_dir_fn=None,
+    ):
         self.store = Store(root)
         self.llm = llm
         self.settings_fn = settings_fn
+        self._default_download_dir_fn = default_download_dir_fn or (lambda: Path.home() / 'Downloads')
         self._lock = threading.RLock()
         self._cancel_events: dict[str, threading.Event] = {}
         self._download_done: dict[str, threading.Event] = {}
         self._download_threads: dict[str, threading.Thread] = {}
+
+    def _settings_path(self) -> Path:
+        return self.store.root / 'settings.json'
+
+    def _read_settings(self) -> dict:
+        with self.store.lock:
+            path = self._settings_path()
+            if not path.is_file():
+                return {}
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                return data if isinstance(data, dict) else {}
+            except (OSError, ValueError):
+                return {}
+
+    def _write_settings(self, data: dict) -> None:
+        with self.store.lock:
+            self.store.root.mkdir(parents=True, exist_ok=True)
+            temp = self.store.root / f'.settings_{uid()}.tmp'
+            temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+            os.replace(temp, self._settings_path())
+
+    def default_download_dir(self) -> Path:
+        return Path(self._default_download_dir_fn()).expanduser()
+
+    def get_download_dir(self) -> str:
+        settings = self._read_settings()
+        if 'download_dir' in settings:
+            raw = str(settings.get('download_dir') or '').strip()
+            if not raw:
+                return ''
+            p = Path(raw).expanduser()
+            if p.is_absolute():
+                return str(p)
+        return str(self.default_download_dir())
+
+    def validate_download_dir(self, raw: str) -> Path:
+        cleaned = str(raw or '').strip()
+        if not cleaned:
+            raise ValueError('다운로드 저장 경로를 입력해 주세요.')
+        p = Path(cleaned).expanduser()
+        if not p.is_absolute():
+            raise ValueError('절대 경로를 입력해 주세요. (예: /Users/이름/Movies)')
+        if p.exists() and not p.is_dir():
+            raise ValueError('해당 경로는 폴더가 아닙니다.')
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(f'폴더를 만들 수 없습니다: {exc.strerror or exc}') from exc
+        if not os.access(p, os.W_OK):
+            raise ValueError('해당 폴더에 쓰기 권한이 없습니다.')
+        return p
+
+    def set_download_dir(self, raw: str) -> str:
+        cleaned = str(raw or '').strip()
+        settings = self._read_settings()
+        if not cleaned:
+            settings['download_dir'] = ''
+            self._write_settings(settings)
+            return ''
+        validated = self.validate_download_dir(cleaned)
+        settings['download_dir'] = str(validated)
+        self._write_settings(settings)
+        return str(validated)
 
     def _new_cancel_event(self, ident: str) -> threading.Event:
         with self._lock:
@@ -1193,3 +1268,51 @@ class Service:
             raise FileNotFoundError('추출된 원본 영상 파일을 찾을 수 없습니다. 다시 내보내주세요.')
         self.store.update(ident, last_media_use=time.time())
         return target
+
+    def save_export_file(
+        self,
+        ident: str,
+        kind: str,
+        filename: str | None = None,
+        directory: str | None = None,
+    ) -> dict:
+        """Copy an exported artifact (zip, source, draft, or clip) into the chosen download folder."""
+        ident = valid_id(ident)
+        state = self.store.read(ident)
+        raw_dir = directory if directory is not None else self.get_download_dir()
+        dest_dir = self.validate_download_dir(raw_dir)
+
+        export_info = state.get('export') or {}
+        project_prefix = export.sanitize_name(
+            export_info.get('project_name') or state.get('project_title') or '',
+            fallback='',
+        )
+        if kind == 'zip':
+            src_path = self.zip_file_path(ident)
+            target_name = f'{project_prefix}_clips.zip' if project_prefix else 'clips.zip'
+        elif kind == 'source':
+            src_path = self.exported_source_path(ident)
+            target_name = src_path.name
+        elif kind == 'draft':
+            src_path = self.draft_json_path(ident)
+            target_name = f'{project_prefix}_draft_content.json' if project_prefix else 'draft_content.json'
+        elif kind == 'clip':
+            src_path = self.clip_file_path(ident, filename or '')
+            target_name = src_path.name
+        else:
+            raise ValueError('지원하지 않는 다운로드 항목입니다.')
+
+        dest_path = dest_dir / target_name
+        temp_path = dest_dir / f'.rc_save_{uid()}.tmp'
+        try:
+            shutil.copy2(src_path, temp_path)
+            os.replace(temp_path, dest_path)
+        except Exception:
+            temp_path.unlink(missing_ok=True)
+            raise
+        self.store.update(ident, last_media_use=time.time())
+        return {
+            'saved_path': str(dest_path),
+            'directory': str(dest_dir),
+            'filename': dest_path.name,
+        }

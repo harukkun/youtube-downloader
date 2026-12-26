@@ -14,7 +14,15 @@ from .service import Service
 from .store import valid_id
 
 
-def install(app, llm, settings_fn):
+def install(
+    app,
+    llm,
+    settings_fn,
+    *,
+    default_download_dir_fn=None,
+    choose_folder_fn=None,
+    reveal_path_fn=None,
+):
     """Register the recipe compressor blueprint on the Flask application."""
     bp = Blueprint('recipe_compressor', __name__)
     services: dict[str, Service] = {}
@@ -31,7 +39,12 @@ def install(app, llm, settings_fn):
         should_cleanup = False
         with lock:
             if root not in services:
-                services[root] = Service(root, llm, settings_fn)
+                services[root] = Service(
+                    root,
+                    llm,
+                    settings_fn,
+                    default_download_dir_fn=default_download_dir_fn,
+                )
                 last_cleanups[root] = now
             elif now - last_cleanups.get(root, 0.0) > 3600:
                 last_cleanups[root] = now
@@ -80,6 +93,63 @@ def install(app, llm, settings_fn):
     @bp.get('/recipe-compressor')
     def page():
         return render_template('recipe_compressor.html')
+
+    @bp.get('/api/recipe-compressor/settings')
+    @guarded
+    def get_settings():
+        svc = service()
+        return jsonify(
+            download_dir=svc.get_download_dir(),
+            default_dir=str(svc.default_download_dir()),
+        )
+
+    @bp.post('/api/recipe-compressor/settings')
+    @guarded
+    def update_settings():
+        data = body()
+        raw_dir = data.get('download_dir', '')
+        if raw_dir is None:
+            raw_dir = ''
+        if not isinstance(raw_dir, str):
+            raise ValueError('다운로드 저장 경로 형식이 올바르지 않습니다.')
+        saved = service().set_download_dir(raw_dir)
+        return jsonify(ok=True, download_dir=saved)
+
+    @bp.post('/api/recipe-compressor/choose-folder')
+    @guarded
+    def choose_folder():
+        if not callable(choose_folder_fn):
+            raise ValueError('폴더 선택 창을 사용할 수 없는 환경입니다. 경로를 직접 입력해 주세요.')
+        svc = service()
+        current_dir = svc.get_download_dir()
+        initial = Path(current_dir) if current_dir and Path(current_dir).is_dir() else svc.default_download_dir()
+        chosen = choose_folder_fn(initial)
+        if chosen is None:
+            return jsonify(cancelled=True)
+        saved = svc.set_download_dir(str(chosen))
+        return jsonify(ok=True, download_dir=saved)
+
+    @bp.post('/api/recipe-compressor/open-folder')
+    @guarded
+    def open_folder():
+        if not callable(reveal_path_fn):
+            raise ValueError('폴더 열기를 사용할 수 없는 환경입니다.')
+        data = body(required=False)
+        svc = service()
+        configured = svc.get_download_dir()
+        base_dir = Path(configured) if configured else svc.default_download_dir()
+        target = base_dir
+        raw_path = data.get('path')
+        if isinstance(raw_path, str) and raw_path.strip():
+            candidate = Path(raw_path.strip()).expanduser()
+            if candidate.is_absolute() and candidate.exists():
+                try:
+                    if candidate.resolve().is_relative_to(base_dir.resolve()):
+                        target = candidate
+                except OSError:
+                    pass
+        reveal_path_fn(target)
+        return jsonify(ok=True, opened=str(target))
 
     @bp.get('/api/recipe-compressor/jobs')
     @guarded
@@ -191,5 +261,26 @@ def install(app, llm, settings_fn):
     def download_exported_source(ident):
         path = service().exported_source_path(valid_id(ident))
         return send_file(path, as_attachment=True, download_name=path.name)
+
+    @bp.post('/api/recipe-compressor/jobs/<ident>/save')
+    @guarded
+    def save_export_item(ident):
+        data = body()
+        kind = data.get('kind', '')
+        filename = data.get('filename')
+        directory = data.get('directory')
+        if not isinstance(kind, str) or not kind:
+            raise ValueError('저장할 파일 종류를 지정해 주세요.')
+        if filename is not None and not isinstance(filename, str):
+            raise ValueError('잘못된 파일명입니다.')
+        if directory is not None and not isinstance(directory, str):
+            raise ValueError('다운로드 저장 경로 형식이 올바르지 않습니다.')
+        result = service().save_export_file(
+            valid_id(ident),
+            kind,
+            filename=filename,
+            directory=directory,
+        )
+        return jsonify(ok=True, **result)
 
     app.register_blueprint(bp)

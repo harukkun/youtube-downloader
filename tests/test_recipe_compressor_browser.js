@@ -177,6 +177,23 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
     return el && el.textContent.includes('참치 무조림 최종');
   });
 
+  // 5b. Set download path and verify clicking download saves to that path
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const customDlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-dl-'));
+  await page.locator('#rcDownloadDir').fill(customDlDir);
+  await page.locator('#rcSaveDir').click();
+  await page.waitForFunction(
+    expected => (document.getElementById('rcDownloadDirMsg')?.textContent || '').includes(expected),
+    customDlDir,
+  );
+  await page.locator('#rcResults a[href*="/zip"]').click();
+  await page.waitForFunction(() => (document.getElementById('rcDownloadDirMsg')?.textContent || '').includes('저장 완료'));
+  const savedFiles = fs.readdirSync(customDlDir);
+  assert.ok(savedFiles.some(name => name.endsWith('_clips.zip')), `Expected saved zip in ${customDlDir}, got ${savedFiles}`);
+  fs.rmSync(customDlDir, { recursive: true, force: true });
+
   // 6. Reload (?job= param) AND fresh navigation without ?job= (localStorage) both restore the active job
   await page.reload();
   await page.waitForFunction(
