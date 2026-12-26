@@ -34,7 +34,7 @@ const base = process.env.UPLOAD_FIXTURE_URL || 'http://127.0.0.1:8877';
     await page.locator('#nextStep').click();
     await page.locator('#srcText').fill('김치 100g 밥 1공기 식용유 1T를 3분간 볶음.');
     await generate();
-    const generatedTags = '알쿡, 알쿡레시피, shorts, 김치볶음밥 만드는법, 김치볶음밥 레시피, 김치볶음밥 만드는방법, 김치볶음밥 맛있게, 테스트 요리 채널 레시피, 김치볶음밥, 볶음밥 만들기';
+    const generatedTags = '알쿡, 알쿡레시피, 황금레시피, 김치볶음밥 만드는법, 김치볶음밥 레시피, 김치볶음밥 만드는방법, 김치볶음밥 맛있게, 테스트 요리 채널 레시피, 김치볶음밥, 볶음밥 만들기';
     assert.equal(await page.locator('#youtubeTags').inputValue(), generatedTags);
     await page.locator('#copyYoutubeTags').click();
     assert.equal(await copied(), generatedTags);
@@ -50,7 +50,7 @@ const base = process.env.UPLOAD_FIXTURE_URL || 'http://127.0.0.1:8877';
 
     await tab('tiktok').click();
     assert.equal(await page.locator('#youtubeTagBox').isVisible(), false);
-    assert.equal(await page.locator('#tiktokTags').inputValue(), '#알쿡 #김치볶음밥 #집밥 #알쿡레시피 #shorts #김치볶음밥만드는법 #김치볶음밥레시피 #김치볶음밥만드는방법 #김치볶음밥맛있게 #테스트요리채널레시피');
+    assert.equal(await page.locator('#tiktokTags').inputValue(), '#알쿡 #김치볶음밥 #집밥 #알쿡레시피 #황금레시피 #김치볶음밥만드는법 #김치볶음밥레시피 #김치볶음밥만드는방법 #김치볶음밥맛있게 #테스트요리채널레시피');
     await page.locator('#tiktokOut').fill('직접 수정한 레시피\n#알쿡 #한끼 #알쿡');
     await page.locator('#copyTiktokTags').click();
     assert.equal(await copied(), '#알쿡 #한끼');

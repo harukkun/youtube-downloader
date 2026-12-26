@@ -206,7 +206,7 @@ notes는 별도 확인 사항 배열이며 게시글 본문에 포함하지 않�
 - dish_name에는 INPUT의 정확한 요리명만, recipe_author에는 INPUT에서 확인되는 레시피 저자·셰프·크리에이터명을 반환합니다.
   요리명에 출처명이나 '레시피', '만드는법' 같은 검색용 접미사를 붙이지 않습니다. 저자가 명확하지 않으면 recipe_author는 빈 문자열로 반환하고 입력된 원본 채널명을 사용합니다.
   status가 needs_input이면 두 값 모두 빈 문자열로 반환합니다.
-- 유튜브 태그와 틱톡 해시태그에는 '알쿡', '알쿡레시피', 'shorts'를 기본으로 포함합니다.
+- 유튜브 태그와 틱톡 해시태그에는 '알쿡', '알쿡레시피', '황금레시피'를 기본으로 포함합니다.
   '{요리명} 만드는법', '{요리명} 레시피', '{요리명} 만드는방법', '{요리명} 맛있게', '{저자} 레시피' 조합도 포함합니다.
   이 기본 태그·조합 규칙은 템플릿과 추가 지시의 태그 개수 제한보다 우선합니다. 존재하지 않는 저자를 추측하지 않습니다.
 - tiktok 본문 마지막 줄에는 위 기본 태그·조합을 #해시태그로 작성합니다. 예: #김치볶음밥만드는법 #김치볶음밥레시피.
@@ -2041,7 +2041,7 @@ def api_cook_dict_extract():
 
 @app.get('/upload-process')
 def upload_process_page():
-    return render_template('upload_process.html', models=LLM_MODELS, backends=LLM_BACKENDS)
+    return render_template('upload_process.html', models=LLM_MODELS, backends=LLM_BACKENDS, process_mode=True)
 
 
 def cook_backfill_read(action, **values):
@@ -2520,7 +2520,7 @@ def extract_recipe_hashtags(text: str) -> list[str]:
 
 
 def default_recipe_tags(dish_name: str, author: str) -> list[str]:
-    tags = ["알쿡", "알쿡레시피", "shorts"]
+    tags = ["알쿡", "알쿡레시피", "황금레시피"]
     if dish_name:
         tags.extend(f"{dish_name} {suffix}" for suffix in ("만드는법", "레시피", "만드는방법", "맛있게"))
     if author:

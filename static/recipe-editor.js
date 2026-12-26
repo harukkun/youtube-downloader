@@ -284,5 +284,5 @@ window.RecipeEditor = (() => {
     if (state.pendingQuestions?.length) { renderQuestions(state.pendingQuestions); (state.answers || []).forEach((v,i) => { if ($('answer-'+i)) $('answer-'+i).value=v; }); }
     completed = !!state.completed; selectPlatform(processMode ? 'youtube' : 'instagram'); restoring = false;
   }
-  return {ready, snapshot, restore, tagState, setSourceChannel:value => { $('sourceChannel').value = value || ''; }, setProductLinks:value => { $('productLinks').value = value || ''; }, cancel:invalidate, valid:() => !!$('sourceChannel').value.trim() && !generating && !!$('youtubeOut').value.trim()};
+  return {ready, snapshot, restore, tagState, setSourceText:value => { $('srcText').value = value || ''; updateCounts(); }, setSourceChannel:value => { $('sourceChannel').value = value || ''; }, setProductLinks:value => { $('productLinks').value = processMode ? '' : (value || ''); }, cancel:invalidate, valid:() => !!$('sourceChannel').value.trim() && !generating && !!$('youtubeOut').value.trim()};
 })();
