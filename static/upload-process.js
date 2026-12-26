@@ -315,6 +315,32 @@ if (typeof document !== 'undefined') (async () => {
     catch(e){message(e.message,true);persist();}finally{busy=false;updateNav();}
   };
   $('useExisting').onclick=()=>{if(busy)return;state.thumb={mode:'existing',url:state.item.video.thumbnail};updateThumbnail();updateNav();persist();};
+  const dirInput=$('thumbnailDownloadDir'),dirStatus=$('thumbnailDirStatus');
+  const setDirStatus=(text,error=false)=>{dirStatus.textContent=text;dirStatus.className=error?'hint error':'hint';};
+  async function loadThumbnailDir(){
+    try{const data=await json('/api/settings');dirInput.value=data.download_dir;setDirStatus('현재 저장 위치: '+data.download_dir);}
+    catch(e){setDirStatus(e.message,true);}
+  }
+  $('saveThumbnailDir').onclick=async()=>{
+    const button=$('saveThumbnailDir');button.disabled=true;
+    try{const data=await json('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({download_dir:dirInput.value})});dirInput.value=data.download_dir;setDirStatus('저장 위치를 변경했습니다: '+data.download_dir);}
+    catch(e){setDirStatus(e.message,true);}
+    finally{button.disabled=false;}
+  };
+  $('chooseThumbnailDir').onclick=async()=>{
+    const button=$('chooseThumbnailDir');button.disabled=true;setDirStatus('폴더 선택 창이 열렸습니다.');
+    try{const data=await json('/api/choose-folder',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(data.cancelled){setDirStatus('폴더 선택을 취소했습니다.');return;}dirInput.value=data.download_dir;setDirStatus('저장 위치를 변경했습니다: '+data.download_dir);}
+    catch(e){setDirStatus(e.message,true);}
+    finally{button.disabled=false;}
+  };
+  document.addEventListener('thumbnail:exported',async event=>{
+    const {blob,extension,stamp}=event.detail,form=new FormData();form.append('file',blob,`shorts-thumbnail.${extension}`);form.append('stamp',stamp);
+    $('export').disabled=true;
+    try{const data=await json('/api/upload-process/thumbnail-download',{method:'POST',body:form});setDirStatus('저장 완료: '+data.path);document.getElementById('exportStatus').textContent='썸네일을 저장했습니다: '+data.path;}
+    catch(e){setDirStatus(e.message,true);document.getElementById('exportStatus').textContent=e.message;}
+    finally{$('export').disabled=!editor.canExport();}
+  });
+  loadThumbnailDir();
   $('restartDraft').onclick=async()=>{
     if(!state||state.pending||!confirm('현재 초안을 버리고 최신 시트 내용으로 다시 시작할까요?'))return;
     const id=state.item.item_id;await saveQueue.catch(()=>{});

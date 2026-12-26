@@ -364,8 +364,8 @@ if(typeof document !== 'undefined') (() => {
       const blob = await exportImage(extension);
       const date = new Date(), pad = n => String(n).padStart(2, '0');
       const stamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
-      download(blob, extension, stamp);
-      message('exportStatus', `1080 × 1920 ${extension.toUpperCase()} 다운로드를 시작했습니다.`);
+      if (!document.body.hasAttribute('data-upload-process')) download(blob, extension, stamp);
+      message('exportStatus', document.body.hasAttribute('data-upload-process') ? '지정한 경로에 저장하는 중입니다…' : `1080 × 1920 ${extension.toUpperCase()} 다운로드를 시작했습니다.`);
       document.dispatchEvent(new CustomEvent('thumbnail:exported', {detail:{blob, extension, stamp}}));
     } catch (e) { message('exportStatus', e.message, true); }
   };

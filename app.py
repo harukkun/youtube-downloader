@@ -2216,6 +2216,36 @@ def api_upload_process_submit():
         return upload_error(exc)
 
 
+@app.post('/api/upload-process/thumbnail-download')
+def api_upload_process_thumbnail_download():
+    """Save an exported upload-process thumbnail to the configured download folder."""
+    image = request.files.get('file')
+    stamp = request.form.get('stamp', '')
+    if image is None or not re.fullmatch(r'\d{8}-\d{6}', stamp):
+        return jsonify(error='저장할 썸네일 정보가 올바르지 않습니다.'), 400
+    data = image.read(THUMB_MAX_BYTES + 1)
+    if not data:
+        return jsonify(error='저장할 썸네일이 비어 있습니다.'), 400
+    if len(data) > THUMB_MAX_BYTES:
+        return jsonify(error='썸네일은 8 MB 이하로 저장해 주세요.'), 413
+    mime = sniff_image(data)
+    if mime not in ('image/png', 'image/jpeg'):
+        return jsonify(error='PNG 또는 JPG 이미지가 필요합니다.'), 400
+    extension = 'png' if mime == 'image/png' else 'jpg'
+    directory = get_download_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f'shorts-thumbnail-{stamp}.{extension}'
+        suffix = 1
+        while path.exists():
+            path = directory / f'shorts-thumbnail-{stamp}-{suffix}.{extension}'
+            suffix += 1
+        path.write_bytes(data)
+    except OSError as exc:
+        return jsonify(error=f'썸네일을 저장하지 못했습니다: {exc.strerror or exc}'), 500
+    return jsonify(ok=True, path=str(path))
+
+
 # ---- 유튜브 업로드 헬퍼 ------------------------------------------------------
 def load_helper() -> dict:
     try:

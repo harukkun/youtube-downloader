@@ -44,6 +44,12 @@
 <div class="panel-head"><h2>쇼츠 썸네일 만들기</h2><span class="selected-label"></span></div>
 <div class="card thumbnail-choice"><div><img id="existingThumb" alt="기존 썸네일" hidden><p id="existingThumbInfo">기존 썸네일이 없습니다.</p><button type="button" id="useExisting" class="secondary" disabled>기존 썸네일 사용</button></div><div><img id="confirmedThumb" alt="확정한 썸네일" hidden><p id="thumbState" role="status">새 썸네일을 만들거나 기존 썸네일을 선택하세요.</p><p class="hint">확정한 이미지는 새로고침 후에도 복원됩니다. 원본 파일과 미확정 편집 장면은 다시 선택해야 합니다.</p><button type="button" id="confirmThumbnail">현재 썸네일 확정</button></div></div>
 {% include 'thumbnail_fragment.html' %}
+<div class="card thumbnail-download-location">
+<div class="panel-head"><h2>썸네일 다운로드 위치</h2><button type="button" id="chooseThumbnailDir" class="secondary">폴더 선택…</button></div>
+<label for="thumbnailDownloadDir">저장 경로</label><input id="thumbnailDownloadDir" type="text" autocomplete="off" spellcheck="false">
+<div class="confirm-row"><button type="button" id="saveThumbnailDir" class="secondary">경로 저장</button><p id="thumbnailDirStatus" class="hint" role="status" aria-live="polite">기본 다운로드 경로에 저장합니다.</p></div>
+<p class="hint">이미지 저장을 누르면 이 경로에 파일을 바로 저장합니다. 앱의 기본 다운로드 경로와 함께 적용됩니다.</p>
+</div>
 </section>
 <section data-step="4" class="card" hidden>
 <div class="panel-head"><h2>제출 내용을 확인하세요</h2><span class="selected-label"></span></div>
