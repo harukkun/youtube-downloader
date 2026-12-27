@@ -493,7 +493,85 @@ class TestAudio(unittest.TestCase):
 
             self.assertEqual(downloaded.name, 'audio.m4a')
             self.assertEqual(captured_opts['format'], 'bestaudio[ext=m4a]/bestaudio')
+            self.assertTrue(captured_opts.get('no_color'))
             self.assertEqual(progress_calls, ['50.0%'])
+
+    def test_download_retries_403_with_backoff_and_strips_ansi(self):
+        from hooks.media import DOWNLOAD_RETRY_DELAYS, download, is_http_403_error, strip_ansi
+        from recipe_compressor.audio import download_light_audio
+
+        ansi_403 = '\x1b[0;31mERROR:\x1b[0m unable to download video data: HTTP Error 403: Forbidden'
+        self.assertEqual(strip_ansi(ansi_403), 'ERROR: unable to download video data: HTTP Error 403: Forbidden')
+        self.assertTrue(is_http_403_error(RuntimeError(ansi_403)))
+        self.assertFalse(is_http_403_error(RuntimeError('HTTP Error 404: Not Found')))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_dir = Path(tmp) / 'audio'
+            attempts = {'n': 0}
+            progress_calls = []
+            sleep_calls = []
+
+            class FlakyAudioYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def extract_info(self, _url, download=True):
+                    attempts['n'] += 1
+                    if attempts['n'] < 3:
+                        raise RuntimeError(ansi_403)
+                    _create_synthetic_audio(audio_dir / 'audio.m4a')
+                    return {}
+
+            with (
+                patch('recipe_compressor.audio.yt_dlp.YoutubeDL', FlakyAudioYDL),
+                patch('recipe_compressor.audio.time.sleep', side_effect=sleep_calls.append),
+            ):
+                result = download_light_audio(
+                    'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+                    audio_dir,
+                    progress_calls.append,
+                )
+
+            self.assertEqual(result.name, 'audio.m4a')
+            self.assertEqual(attempts['n'], 3)
+            self.assertEqual(sleep_calls, list(DOWNLOAD_RETRY_DELAYS))
+            self.assertEqual(progress_calls, ['403 재시도 대기 (1/2)...', '403 재시도 대기 (2/2)...'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source_dir = Path(tmp) / 'source'
+            sleep_calls = []
+            media_opts = {}
+
+            class Always403YDL:
+                def __init__(self, opts):
+                    media_opts.update(opts)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def extract_info(self, _url, download=True):
+                    raise RuntimeError(ansi_403)
+
+            with (
+                patch('hooks.media.yt_dlp.YoutubeDL', Always403YDL),
+                patch('hooks.media.time.sleep', side_effect=sleep_calls.append),
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    download('https://www.youtube.com/watch?v=dQw4w9WgXcQ', source_dir, lambda _p: None)
+
+            self.assertTrue(media_opts.get('no_color'))
+            self.assertEqual(sleep_calls, list(DOWNLOAD_RETRY_DELAYS))
+            self.assertNotIn('\x1b[', str(ctx.exception))
+            self.assertIn('HTTP Error 403: Forbidden', str(ctx.exception))
 
 
 def _make_segments(count: int, step_ms: int = 4000, energies: dict[int, str] | None = None) -> list[dict]:

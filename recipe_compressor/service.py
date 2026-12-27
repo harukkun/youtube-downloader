@@ -455,7 +455,7 @@ class Service:
                     updates['duration'] = 0.0
                 self.store.update(ident, **updates)
         except Exception as exc:
-            err = str(exc).strip()[:500] or '원본 영상 다운로드에 실패했습니다.'
+            err = media.strip_ansi(str(exc)).strip()[:500] or '원본 영상 다운로드에 실패했습니다.'
             self._safe_update(ident, video_ready=False, video_error=err)
         finally:
             done_event.set()
@@ -638,7 +638,7 @@ class Service:
                 message=str(exc) or '분석을 취소했습니다.',
             )
         except Exception as exc:
-            err = str(exc).strip()[:1000] or '영상 분석 중 오류가 발생했습니다.'
+            err = media.strip_ansi(str(exc)).strip()[:1000] or '영상 분석 중 오류가 발생했습니다.'
             self._safe_update(
                 ident,
                 busy=False,
@@ -973,7 +973,7 @@ class Service:
                 message=str(exc) or '참고 레시피 대조를 취소했습니다.',
             )
         except Exception as exc:
-            err = str(exc).strip()[:1000] or '참고 레시피 대조 중 오류가 발생했습니다.'
+            err = media.strip_ansi(str(exc)).strip()[:1000] or '참고 레시피 대조 중 오류가 발생했습니다.'
             self._safe_update(
                 ident,
                 busy=False,
@@ -1171,7 +1171,7 @@ class Service:
                 message=str(exc) or '내보내기를 취소했습니다.',
             )
         except Exception as exc:
-            err = str(exc).strip()[:1000] or '내보내기 중 오류가 발생했습니다.'
+            err = media.strip_ansi(str(exc)).strip()[:1000] or '내보내기 중 오류가 발생했습니다.'
             self._safe_update(
                 ident,
                 busy=False,

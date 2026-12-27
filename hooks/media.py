@@ -3,12 +3,24 @@ import json
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 import yt_dlp
 from yt_dlp.networking import Request
 
 ENCODING = threading.Semaphore(1)
+DOWNLOAD_RETRY_DELAYS = (2.0, 5.0)
+_ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+_HTTP_403_RE = re.compile(r'(?:http\s+error\s+403|\b403\b.*forbidden|forbidden.*\b403\b)', re.IGNORECASE)
+
+
+def strip_ansi(text):
+    return _ANSI_RE.sub('', str(text or ''))
+
+
+def is_http_403_error(exc):
+    return bool(_HTTP_403_RE.search(strip_ansi(exc)))
 
 
 def youtube_url(raw):
@@ -65,7 +77,7 @@ def embedded(path, index):
 
 
 def remote_info(url):
-    opts = {'quiet': True, 'no_warnings': True, 'noplaylist': True, 'skip_download': True,
+    opts = {'quiet': True, 'no_warnings': True, 'no_color': True, 'noplaylist': True, 'skip_download': True,
             'socket_timeout': 25, 'retries': 1, 'extractor_retries': 1}
     with yt_dlp.YoutubeDL(opts) as y:
         info = y.extract_info(youtube_url(url), download=False)
@@ -110,13 +122,28 @@ def download(url, directory, progress):
                 return path
             except ValueError:
                 pass
-    opts = {'quiet': True, 'no_warnings': True, 'noplaylist': True,
+    canonical = youtube_url(url)
+    notify = progress if callable(progress) else (lambda _msg: None)
+    opts = {'quiet': True, 'no_warnings': True, 'no_color': True, 'noplaylist': True,
             'format': 'bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]',
             'merge_output_format': 'mp4', 'outtmpl': str(directory / 'source.%(ext)s'),
             'socket_timeout': 30, 'retries': 2,
-            'progress_hooks': [lambda d: progress(d.get('_percent_str', '').strip())]}
-    with yt_dlp.YoutubeDL(opts) as y:
-        y.extract_info(youtube_url(url), download=True)
+            'progress_hooks': [lambda d: notify(d.get('_percent_str', '').strip())]}
+    total_retries = len(DOWNLOAD_RETRY_DELAYS)
+    for attempt, delay in enumerate((*DOWNLOAD_RETRY_DELAYS, None), start=1):
+        try:
+            with yt_dlp.YoutubeDL(opts) as y:
+                y.extract_info(canonical, download=True)
+            break
+        except Exception as exc:
+            if is_http_403_error(exc) and delay is not None:
+                notify(f'403 재시도 대기 ({attempt}/{total_retries})...')
+                time.sleep(delay)
+                continue
+            clean_msg = strip_ansi(exc).strip()
+            if clean_msg and clean_msg != str(exc):
+                raise ValueError(clean_msg) from exc
+            raise
     for path in directory.glob('source.*'):
         if path.suffix in ('.mp4', '.mkv', '.webm', '.mov'):
             probe(path)

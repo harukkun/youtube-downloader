@@ -7,10 +7,11 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 
 import yt_dlp
 
-from hooks.media import run, youtube_url
+from hooks.media import DOWNLOAD_RETRY_DELAYS, is_http_403_error, run, strip_ansi, youtube_url
 
 _SAMPLE_RATE = 8000
 _SILENT_RMS_FLOOR_DB = -60.0
@@ -79,6 +80,7 @@ def download_light_audio(url: str, directory: Path, progress) -> Path:
     opts = {
         'quiet': True,
         'no_warnings': True,
+        'no_color': True,
         'noplaylist': True,
         'format': 'bestaudio[ext=m4a]/bestaudio',
         'outtmpl': str(target_dir / 'audio.%(ext)s'),
@@ -86,8 +88,21 @@ def download_light_audio(url: str, directory: Path, progress) -> Path:
         'retries': 2,
         'progress_hooks': [lambda d: notify_progress((d.get('_percent_str') or '').strip())],
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.extract_info(canonical, download=True)
+    total_retries = len(DOWNLOAD_RETRY_DELAYS)
+    for attempt, delay in enumerate((*DOWNLOAD_RETRY_DELAYS, None), start=1):
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.extract_info(canonical, download=True)
+            break
+        except Exception as exc:
+            if is_http_403_error(exc) and delay is not None:
+                notify_progress(f'403 재시도 대기 ({attempt}/{total_retries})...')
+                time.sleep(delay)
+                continue
+            clean_msg = strip_ansi(exc).strip()
+            if clean_msg and clean_msg != str(exc):
+                raise ValueError(clean_msg) from exc
+            raise
 
     downloaded = _find_valid_audio(target_dir)
     if downloaded is not None:
