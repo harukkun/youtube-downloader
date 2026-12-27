@@ -1,17 +1,20 @@
-"""MP4/ZIP clip exporter and 16:9 CapCut draft builder."""
+"""MP4/ZIP clip exporter and CapCut draft builder cloned from a template project."""
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import unicodedata
 import uuid
 import zipfile
 
-from auto_edit.capcut import pycapcut, read_draft, save_result
-from hooks.media import encode, probe
+from auto_edit.capcut import library_root, pycapcut, read_draft, save_result
+from hooks.media import encode
 
+DEFAULT_CAPCUT_TEMPLATE_NAME = '알쿡_템플릿_v5'
 HOOK_RECIPE_GAP_US = 2_000_000
+_SAFE_ID_RE = re.compile(r'[A-Za-z0-9-]{1,64}')
 _UNSAFE_CHARS_RE = re.compile(r'[\x00-\x1f<>:"/\\|?*]')
 _SLUG_SEP_RE = re.compile(r'[\s.,;!?\'"()\[\]{}]+')
 _EOF_ROUNDING_TOL_US = 50_000
@@ -202,41 +205,223 @@ def _match_clip_files(clip_paths: list[dict], hooks: list[dict], recipes: list[d
     return hook_files, recipe_files
 
 
-def _write_validated_draft(
-    draft_root: Path,
+def resolve_template_dir(
+    template_dir: Path | None = None,
+    template_name: str = DEFAULT_CAPCUT_TEMPLATE_NAME,
+) -> Path:
+    """Resolve and validate the CapCut template project directory."""
+    name = str(template_name or DEFAULT_CAPCUT_TEMPLATE_NAME).strip() or DEFAULT_CAPCUT_TEMPLATE_NAME
+    path = Path(template_dir) if template_dir is not None else library_root() / name
+    if not path.is_dir():
+        raise FileNotFoundError(f'캡컷 템플릿 프로젝트("{name}")를 찾을 수 없습니다: {path}')
+    live_tid = _live_timeline_id(path)
+    has_live = bool(live_tid and (path / 'Timelines' / live_tid / 'draft_content.json').is_file())
+    if not has_live and not (path / 'draft_content.json').is_file():
+        raise FileNotFoundError(f'캡컷 템플릿 프로젝트("{name}")에 draft_content.json이 없습니다: {path}')
+    return path
+
+
+def _live_timeline_id(draft_dir: Path) -> str:
+    """Read the active timeline UUID from timeline_layout.json or Timelines/project.json."""
+    layout = draft_dir / 'timeline_layout.json'
+    try:
+        for dock in json.loads(layout.read_text(encoding='utf-8')).get('dockItems', []):
+            for tid in dock.get('timelineIds', []):
+                if isinstance(tid, str) and _SAFE_ID_RE.fullmatch(tid):
+                    return tid
+    except (OSError, ValueError, AttributeError):
+        pass
+    project_json = draft_dir / 'Timelines' / 'project.json'
+    try:
+        meta = json.loads(project_json.read_text(encoding='utf-8'))
+        tid = meta.get('main_timeline_id')
+        if isinstance(tid, str) and _SAFE_ID_RE.fullmatch(tid):
+            return tid
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ''
+
+
+def _load_template_draft(draft_dir: Path) -> tuple[dict, str]:
+    """Load the template draft JSON, preferring the live Timelines copy when present."""
+    live_tid = _live_timeline_id(draft_dir)
+    if live_tid:
+        tl_content = draft_dir / 'Timelines' / live_tid / 'draft_content.json'
+        if tl_content.is_file():
+            data = read_draft(tl_content)
+            return data, str(data.get('id') or live_tid)
+    data = read_draft(draft_dir / 'draft_content.json')
+    return data, str(data.get('id') or live_tid)
+
+
+def _target_main_video_track(tracks: list[dict]) -> dict:
+    """Select the empty main video track (or insert one at the bottom) for generated clips."""
+    for track in tracks:
+        if isinstance(track, dict) and track.get('type') == 'video' and track.get('flag', 0) == 0 and not track.get('segments'):
+            return track
+    for track in tracks:
+        if isinstance(track, dict) and track.get('type') == 'video' and track.get('flag', 0) == 0:
+            return track
+    new_track = {
+        'id': str(uuid.uuid4()).upper(),
+        'type': 'video',
+        'segments': [],
+        'flag': 0,
+        'attribute': 0,
+        'name': '',
+        'is_default_name': True,
+    }
+    tracks.insert(0, new_track)
+    return new_track
+
+
+def _build_segments_payload(
+    cc,
     width: int,
     height: int,
+    fps: int,
+    hook_entries: list[tuple],
+    recipe_entries: list[tuple],
+) -> dict:
+    """Build pyCapCut-validated video materials and segments in a scratch draft."""
+    with tempfile.TemporaryDirectory(prefix='rc_capcut_segs_') as tmp_dir:
+        script = cc.DraftFolder(tmp_dir).create_draft('_segs', width, height, fps=fps, allow_replace=True)
+        script.add_track(cc.TrackType.video)
+
+        cursor = 0
+        for material, dur_us, source_timerange in hook_entries:
+            seg = cc.VideoSegment(material, cc.Timerange(cursor, dur_us), source_timerange=source_timerange)
+            script.add_segment(seg)
+            cursor += dur_us
+
+        if hook_entries and recipe_entries:
+            cursor += HOOK_RECIPE_GAP_US
+
+        for material, dur_us, source_timerange in recipe_entries:
+            seg = cc.VideoSegment(material, cc.Timerange(cursor, dur_us), source_timerange=source_timerange)
+            script.add_segment(seg)
+            cursor += dur_us
+
+        return json.loads(script.dumps())
+
+
+def _replace_timeline_id_in_file(path: Path, old_tid: str, new_tid: str, *, mint_root_id: bool = False) -> None:
+    if not path.is_file() or not old_tid or old_tid == new_tid:
+        return
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except OSError:
+        return
+    updated = raw.replace(old_tid, new_tid)
+    if mint_root_id:
+        try:
+            obj = json.loads(updated)
+            if isinstance(obj, dict) and 'id' in obj:
+                obj['id'] = str(uuid.uuid4()).upper()
+                updated = json.dumps(obj, ensure_ascii=False, separators=(',', ':'))
+        except ValueError:
+            pass
+    if updated != raw:
+        path.write_text(updated, encoding='utf-8')
+
+
+def _sync_cloned_template_files(draft_dir: Path, data: dict, old_tid: str, new_id: str) -> None:
+    """Sync root/Timelines copies, rewrite timeline UUIDs, and clear cloud metadata on a clone."""
+    raw_json = json.dumps(data, ensure_ascii=False)
+    for sibling in ('draft_content.json.bak', 'template-2.tmp'):
+        sib_path = draft_dir / sibling
+        if sib_path.is_file():
+            sib_path.write_text(raw_json, encoding='utf-8')
+
+    timelines_dir = draft_dir / 'Timelines'
+    valid_old_tid = old_tid if _SAFE_ID_RE.fullmatch(old_tid) else ''
+    if valid_old_tid and valid_old_tid != new_id and (timelines_dir / valid_old_tid).is_dir():
+        (timelines_dir / valid_old_tid).rename(timelines_dir / new_id)
+
+    tl_dir = timelines_dir / new_id
+    if not tl_dir.is_dir() and valid_old_tid and (timelines_dir / valid_old_tid).is_dir():
+        tl_dir = timelines_dir / valid_old_tid
+    if tl_dir.is_dir():
+        for name in ('draft_content.json', 'draft_info.json'):
+            (tl_dir / name).write_text(raw_json, encoding='utf-8')
+        for name in ('draft_content.json.bak', 'template-2.tmp', 'draft_info.json.bak', 'template.json', 'template.json.bak'):
+            target = tl_dir / name
+            if target.is_file():
+                target.write_text(raw_json, encoding='utf-8')
+        stale_patch = tl_dir / 'attachment' / 'patch' / 'mini_draft.json'
+        if stale_patch.is_file():
+            stale_patch.unlink()
+
+    if valid_old_tid and valid_old_tid != new_id:
+        _replace_timeline_id_in_file(timelines_dir / 'project.json', valid_old_tid, new_id, mint_root_id=True)
+        _replace_timeline_id_in_file(timelines_dir / 'project.json.bak', valid_old_tid, new_id, mint_root_id=True)
+        _replace_timeline_id_in_file(draft_dir / 'timeline_layout.json', valid_old_tid, new_id)
+        _replace_timeline_id_in_file(draft_dir / 'draft_biz_config.json', valid_old_tid, new_id)
+
+    meta_path = draft_dir / 'draft_meta_info.json'
+    try:
+        meta = json.loads(meta_path.read_text(encoding='utf-8')) if meta_path.is_file() else {}
+        if not isinstance(meta, dict):
+            meta = {}
+    except (OSError, ValueError):
+        meta = {}
+    meta.update(
+        cloud_draft_cover=False,
+        cloud_draft_sync=False,
+        cloud_package_completed_time='',
+        draft_cloud_last_action_download=False,
+        draft_is_cloud_temp_draft=False,
+        tm_draft_cloud_completed='',
+        tm_draft_cloud_entry_id=-1,
+        tm_draft_cloud_modified=0,
+        tm_draft_cloud_parent_entry_id=-1,
+        tm_draft_cloud_space_id=-1,
+        tm_draft_cloud_user_id=-1,
+    )
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
+
+
+def _write_validated_draft(
+    draft_root: Path,
+    template_dir: Path,
     clean_name: str,
     hook_entries: list[tuple],
     recipe_entries: list[tuple],
 ) -> dict:
-    """Create a fresh CapCut draft from prepared (material, dur_us, source_timerange) tuples."""
+    """Clone the CapCut template draft and append prepared clip entries to its main video track."""
     cc = pycapcut()
     draft_dir = draft_root / 'draft'
     shutil.rmtree(draft_dir, ignore_errors=True)
     draft_root.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(template_dir, draft_dir, ignore=shutil.ignore_patterns('.locked', '*.locked'))
 
-    script = cc.DraftFolder(str(draft_root)).create_draft('draft', width, height, allow_replace=True)
-    script.add_track(cc.TrackType.video)
+    data, old_tid = _load_template_draft(draft_dir)
+    canvas = data.get('canvas_config') if isinstance(data.get('canvas_config'), dict) else {}
+    width = int(canvas.get('width') or 1080)
+    height = int(canvas.get('height') or 1920)
+    fps = max(1, round(float(data.get('fps') or 30)))
 
-    cursor = 0
-    for material, dur_us, source_timerange in hook_entries:
-        seg = cc.VideoSegment(material, cc.Timerange(cursor, dur_us), source_timerange=source_timerange)
-        script.add_segment(seg)
-        cursor += dur_us
+    generated = _build_segments_payload(cc, width, height, fps, hook_entries, recipe_entries)
 
-    if hook_entries and recipe_entries:
-        cursor += HOOK_RECIPE_GAP_US
+    materials = data.setdefault('materials', {})
+    for key, items in (generated.get('materials') or {}).items():
+        if isinstance(items, list) and items:
+            target = materials.setdefault(key, [])
+            if isinstance(target, list):
+                target.extend(items)
 
-    for material, dur_us, source_timerange in recipe_entries:
-        seg = cc.VideoSegment(material, cc.Timerange(cursor, dur_us), source_timerange=source_timerange)
-        script.add_segment(seg)
-        cursor += dur_us
+    main_track = _target_main_video_track(data['tracks'])
+    main_track.setdefault('segments', []).extend(generated['tracks'][0]['segments'])
 
-    script.save()
-    data = read_draft(draft_dir / 'draft_content.json')
+    video_end_us = int(generated.get('duration') or 0)
+    data['duration'] = max(int(data.get('duration') or 0), video_end_us)
+
     # Always mint a fresh draft UUID so install_result creates a distinct editable copy on re-submit.
-    data['id'] = str(uuid.uuid4()).upper()
+    new_id = str(uuid.uuid4()).upper()
+    data['id'] = new_id
+    data['name'] = clean_name
+
+    _sync_cloned_template_files(draft_dir, data, old_tid, new_id)
     saved_dir = save_result(draft_root, data, clean_name)
     return {
         'draft_dir': saved_dir,
@@ -267,8 +452,11 @@ def build_capcut_draft(
     recipes: list[dict],
     project_name: str,
     draft_root: Path,
+    *,
+    template_dir: Path | None = None,
+    template_name: str = DEFAULT_CAPCUT_TEMPLATE_NAME,
 ) -> dict:
-    """Build a 16:9 CapCut draft with hooks first, optional 2s blank gap, then recipes."""
+    """Clone the CapCut template project and insert hooks, optional 2s blank gap, then recipes."""
     source = Path(source_path)
     root = Path(draft_root)
     hook_list = list(hooks or [])
@@ -276,9 +464,7 @@ def build_capcut_draft(
     if not hook_list and not recipe_list:
         raise ValueError('캡컷 프로젝트에 넣을 클립이 없습니다.')
 
-    source_info = probe(source)
-    width = int(source_info['width'])
-    height = int(source_info['height'])
+    resolved_template = resolve_template_dir(template_dir, template_name)
     clean_name = sanitize_name(project_name)
     cc = pycapcut()
 
@@ -286,7 +472,7 @@ def build_capcut_draft(
         shared_material = cc.VideoMaterial(str(source))
         hook_entries = _build_source_ref_entries(cc, hook_list, shared_material)
         recipe_entries = _build_source_ref_entries(cc, recipe_list, shared_material)
-        result = _write_validated_draft(root, width, height, clean_name, hook_entries, recipe_entries)
+        result = _write_validated_draft(root, resolved_template, clean_name, hook_entries, recipe_entries)
         result['strategy'] = 'source_ref'
         return result
     except Exception:
@@ -301,6 +487,6 @@ def build_capcut_draft(
         for path in recipe_files:
             mat = cc.VideoMaterial(str(path))
             recipe_entries.append((mat, mat.duration, None))
-        result = _write_validated_draft(root, width, height, clean_name, hook_entries, recipe_entries)
+        result = _write_validated_draft(root, resolved_template, clean_name, hook_entries, recipe_entries)
         result['strategy'] = 'cut_clips'
         return result

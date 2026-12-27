@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -943,6 +944,154 @@ class TestAnalysis(unittest.TestCase):
             self.assertEqual(res2['usage']['cache_hits'], 2)
 
 
+def _create_fake_capcut_template(
+    drafts_root: Path,
+    name: str = '알쿡_템플릿_v5',
+    duration_us: int = 75_033_333,
+) -> Path:
+    """Create an isolated 9:16 CapCut 9.x template project fixture mirroring 알쿡_템플릿_v5."""
+    tpl_dir = drafts_root / name
+    old_tid = 'FDD8BBFF-D4D0-417C-9E4B-6F70B5C46AE1'
+    old_draft_id = '82D5F142-D2EC-42DC-BB62-318376985E05'
+    tl_dir = tpl_dir / 'Timelines' / old_tid
+    patch_dir = tl_dir / 'attachment' / 'patch'
+    media_dir = tpl_dir / 'materials' / 'video'
+    patch_dir.mkdir(parents=True, exist_ok=True)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    (media_dir / 'top_v5.png').write_bytes(b'png-fixture')
+
+    content = {
+        'id': old_tid,
+        'name': '',
+        'duration': duration_us,
+        'fps': 30.0,
+        'canvas_config': {'ratio': '9:16', 'width': 1080, 'height': 1920, 'background': None},
+        'tracks': [
+            {
+                'id': 'TRACK-MAIN-0001',
+                'type': 'video',
+                'segments': [],
+                'flag': 0,
+                'attribute': 0,
+                'name': '',
+                'is_default_name': True,
+            },
+            {
+                'id': 'TRACK-OVERLAY-0002',
+                'type': 'video',
+                'segments': [
+                    {
+                        'id': 'SEG-OVERLAY-TOP',
+                        'material_id': 'MAT-OVERLAY-TOP',
+                        'target_timerange': {'start': 0, 'duration': min(11_466_666, duration_us)},
+                        'source_timerange': {'start': 0, 'duration': min(11_466_666, duration_us)},
+                        'render_index': 4,
+                        'track_render_index': 1,
+                    },
+                ],
+                'flag': 2,
+                'attribute': 0,
+                'name': '',
+                'is_default_name': True,
+            },
+            {
+                'id': 'TRACK-TEXT-0003',
+                'type': 'text',
+                'segments': [
+                    {
+                        'id': 'SEG-TEXT-SRC',
+                        'material_id': 'MAT-TEXT-SRC',
+                        'target_timerange': {'start': 0, 'duration': duration_us},
+                        'source_timerange': None,
+                        'render_index': 14000,
+                        'track_render_index': 2,
+                    },
+                ],
+                'flag': 0,
+                'attribute': 0,
+                'name': '',
+                'is_default_name': True,
+            },
+        ],
+        'materials': {
+            'videos': [
+                {
+                    'id': 'MAT-OVERLAY-TOP',
+                    'type': 'photo',
+                    'path': '##_draftpath_placeholder_0E685133-18CE-45ED-8CB8-2904A212EC80_##/materials/video/top_v5.png',
+                    'material_name': 'top_v5.png',
+                    'duration': 10_800_000_000,
+                    'width': 1080,
+                    'height': 475,
+                },
+            ],
+            'texts': [
+                {
+                    'id': 'MAT-TEXT-SRC',
+                    'type': 'text',
+                    'content': json.dumps({'text': '출처: 테스트'}),
+                },
+            ],
+        },
+        'keyframes': {},
+    }
+    raw_content = json.dumps(content, ensure_ascii=False)
+    for rel in ('draft_content.json', 'draft_content.json.bak', 'template-2.tmp'):
+        (tpl_dir / rel).write_text(raw_content, encoding='utf-8')
+    for rel in (
+        'draft_content.json',
+        'draft_content.json.bak',
+        'template-2.tmp',
+        'draft_info.json',
+        'draft_info.json.bak',
+        'template.json',
+        'template.json.bak',
+    ):
+        (tl_dir / rel).write_text(raw_content, encoding='utf-8')
+    (patch_dir / 'mini_draft.json').write_text(
+        json.dumps({'mini_draft_data': {'draft': {'id': old_tid}}}),
+        encoding='utf-8',
+    )
+    project_json = json.dumps({
+        'id': 'PROJ-OLD-ID',
+        'main_timeline_id': old_tid,
+        'timelines': [{'id': old_tid, 'is_marked_delete': False, 'name': '타임라인 01'}],
+    })
+    (tpl_dir / 'Timelines' / 'project.json').write_text(project_json, encoding='utf-8')
+    (tpl_dir / 'Timelines' / 'project.json.bak').write_text(project_json, encoding='utf-8')
+    (tpl_dir / 'timeline_layout.json').write_text(
+        json.dumps({'dockItems': [{'dockIndex': 0, 'ratio': 1, 'timelineIds': [old_tid], 'timelineNames': ['타임라인 01']}]}),
+        encoding='utf-8',
+    )
+    (tpl_dir / 'draft_biz_config.json').write_text(
+        json.dumps({'timeline_settings': {old_tid: {'linkage_enabled': False}}}),
+        encoding='utf-8',
+    )
+    (tpl_dir / 'draft_meta_info.json').write_text(
+        json.dumps({
+            'draft_id': old_draft_id,
+            'draft_name': name,
+            'draft_fold_path': str(tpl_dir),
+            'draft_root_path': str(drafts_root),
+            'tm_duration': duration_us,
+            'cloud_draft_cover': True,
+            'cloud_draft_sync': True,
+            'cloud_package_completed_time': '2026-11-29T10:40:46Z',
+            'draft_cloud_last_action_download': True,
+            'draft_is_cloud_temp_draft': True,
+            'tm_draft_cloud_completed': '1795948845000',
+            'tm_draft_cloud_entry_id': 123456,
+            'tm_draft_cloud_modified': 1795948831147900,
+            'tm_draft_cloud_parent_entry_id': 1,
+            'tm_draft_cloud_space_id': 987654,
+            'tm_draft_cloud_user_id': 111222,
+        }, ensure_ascii=False),
+        encoding='utf-8',
+    )
+    (tpl_dir / '.locked').write_text('', encoding='utf-8')
+    return tpl_dir
+
+
 class TestExport(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -951,6 +1100,13 @@ class TestExport(unittest.TestCase):
         cls._temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls._temp.name)
         cls.source_video = cls.root / 'source_16x9.mp4'
+        cls.drafts_root = cls.root / 'capcut_drafts'
+        cls.template_dir = _create_fake_capcut_template(cls.drafts_root)
+        cls.short_template_dir = _create_fake_capcut_template(
+            cls.drafts_root,
+            name='짧은_템플릿',
+            duration_us=5_000_000,
+        )
         cmd = [
             'ffmpeg', '-v', 'error', '-y',
             '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=10',
@@ -1035,22 +1191,33 @@ class TestExport(unittest.TestCase):
                 recipes,
                 project_name='이연복 양배추덮밥',
                 draft_root=draft_root,
+                template_dir=self.template_dir,
             )
 
             self.assertEqual(draft_res['strategy'], 'source_ref')
             self.assertEqual(draft_res['project_name'], '이연복 양배추덮밥')
-            self.assertEqual(draft_res['duration_us'], 9_000_000)
+            self.assertEqual(draft_res['duration_us'], 75_033_333)
 
             draft_dir = Path(draft_res['draft_dir'])
             data = read_draft(draft_dir / 'draft_content.json')
-            self.assertEqual(data['canvas_config']['width'], 1280)
-            self.assertEqual(data['canvas_config']['height'], 720)
-            self.assertEqual(data['duration'], 9_000_000)
+            self.assertEqual(data['canvas_config']['ratio'], '9:16')
+            self.assertEqual(data['canvas_config']['width'], 1080)
+            self.assertEqual(data['canvas_config']['height'], 1920)
+            self.assertEqual(data['duration'], 75_033_333)
             self.assertEqual(data['id'], draft_res['draft_id'])
+            self.assertNotEqual(data['id'], 'FDD8BBFF-D4D0-417C-9E4B-6F70B5C46AE1')
+            self.assertEqual(data['name'], '이연복 양배추덮밥')
 
-            video_tracks = [t for t in data['tracks'] if t.get('type') == 'video']
-            self.assertEqual(len(video_tracks), 1)
-            segments = video_tracks[0]['segments']
+            # Template overlay/text tracks remain intact and clips land on track[0]
+            self.assertEqual(len(data['tracks']), 3)
+            self.assertEqual(data['tracks'][1]['id'], 'TRACK-OVERLAY-0002')
+            self.assertEqual(data['tracks'][1]['segments'][0]['target_timerange']['duration'], 11_466_666)
+            self.assertEqual(data['tracks'][2]['id'], 'TRACK-TEXT-0003')
+            self.assertEqual(data['tracks'][2]['segments'][0]['target_timerange']['duration'], 75_033_333)
+            self.assertTrue((draft_dir / 'materials' / 'video' / 'top_v5.png').is_file())
+            self.assertFalse((draft_dir / '.locked').exists())
+
+            segments = data['tracks'][0]['segments']
             self.assertEqual(len(segments), 4)
 
             seg1_end = segments[1]['target_timerange']['start'] + segments[1]['target_timerange']['duration']
@@ -1059,12 +1226,48 @@ class TestExport(unittest.TestCase):
             self.assertEqual(seg2_start, 6_000_000)
             self.assertEqual(seg2_start - seg1_end, HOOK_RECIPE_GAP_US)
 
+            # Cloned Timelines/<new_id>/, sibling files, and layout/config UUIDs are synced
+            new_tid = data['id']
+            new_tl_dir = draft_dir / 'Timelines' / new_tid
+            self.assertTrue(new_tl_dir.is_dir())
+            self.assertFalse((draft_dir / 'Timelines' / 'FDD8BBFF-D4D0-417C-9E4B-6F70B5C46AE1').exists())
+            self.assertFalse((new_tl_dir / 'attachment' / 'patch' / 'mini_draft.json').exists())
+            for rel in ('draft_content.json', 'draft_content.json.bak', 'template-2.tmp', 'draft_info.json', 'template.json'):
+                tl_data = read_draft(new_tl_dir / rel)
+                self.assertEqual(tl_data['id'], new_tid)
+                self.assertEqual(len(tl_data['tracks'][0]['segments']), 4)
+            for rel in ('draft_content.json.bak', 'template-2.tmp'):
+                self.assertEqual(read_draft(draft_dir / rel)['id'], new_tid)
+            self.assertIn(new_tid, (draft_dir / 'timeline_layout.json').read_text(encoding='utf-8'))
+            self.assertIn(new_tid, (draft_dir / 'draft_biz_config.json').read_text(encoding='utf-8'))
+            proj_meta = json.loads((draft_dir / 'Timelines' / 'project.json').read_text(encoding='utf-8'))
+            self.assertEqual(proj_meta['main_timeline_id'], new_tid)
+            self.assertNotEqual(proj_meta['id'], 'PROJ-OLD-ID')
+
             meta = json.loads((draft_dir / 'draft_meta_info.json').read_text(encoding='utf-8'))
             self.assertEqual(meta['draft_name'], '이연복 양배추덮밥')
             self.assertEqual(meta['draft_id'], draft_res['draft_id'])
+            self.assertEqual(meta['tm_duration'], 75_033_333)
+            self.assertFalse(meta['cloud_draft_sync'])
+            self.assertEqual(meta['tm_draft_cloud_entry_id'], -1)
+            self.assertEqual(meta['tm_draft_cloud_completed'], '')
 
             loaded = pycapcut().ScriptFile.load_template(str(draft_dir / 'draft_content.json'))
-            self.assertEqual(loaded.duration, 9_000_000)
+            self.assertEqual(loaded.duration, 75_033_333)
+
+            # Video longer than template extends project duration without touching overlay timings
+            long_res = build_capcut_draft(
+                self.source_video,
+                [],
+                hooks,
+                recipes,
+                project_name='긴 영상 테스트',
+                draft_root=tmp_path / 'capcut_long',
+                template_dir=self.short_template_dir,
+            )
+            self.assertEqual(long_res['duration_us'], 9_000_000)
+            long_data = read_draft(Path(long_res['draft_dir']) / 'draft_content.json')
+            self.assertEqual(long_data['tracks'][2]['segments'][0]['target_timerange']['duration'], 5_000_000)
 
     def test_capcut_single_group_has_no_blank_gap_and_resubmit_mints_new_id(self):
         from auto_edit.capcut import read_draft
@@ -1087,13 +1290,14 @@ class TestExport(unittest.TestCase):
                 recipes=recipes_only,
                 project_name='레시피만 내보내기',
                 draft_root=draft_root,
+                template_dir=self.template_dir,
             )
             data1 = read_draft(Path(res1['draft_dir']) / 'draft_content.json')
             segs1 = data1['tracks'][0]['segments']
             self.assertEqual(len(segs1), 2)
             self.assertEqual(segs1[0]['target_timerange'], {'start': 0, 'duration': 1_500_000})
             self.assertEqual(segs1[1]['target_timerange'], {'start': 1_500_000, 'duration': 1_500_000})
-            self.assertEqual(data1['duration'], 3_000_000)
+            self.assertEqual(data1['duration'], 75_033_333)
 
             res2 = build_capcut_draft(
                 self.source_video,
@@ -1102,10 +1306,28 @@ class TestExport(unittest.TestCase):
                 recipes=recipes_only,
                 project_name='레시피만 내보내기',
                 draft_root=draft_root,
+                template_dir=self.template_dir,
             )
             self.assertNotEqual(res2['draft_id'], res1['draft_id'])
             meta2 = json.loads((Path(res2['draft_dir']) / 'draft_meta_info.json').read_text(encoding='utf-8'))
             self.assertEqual(meta2['draft_id'], res2['draft_id'])
+
+    def test_capcut_missing_template_raises_immediately(self):
+        from recipe_compressor.export import build_capcut_draft
+
+        hooks = [{'start': 0.0, 'end': 1.5, 'reason': '도입부', 'text': '맛있어요'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / '없는_템플릿'
+            with self.assertRaisesRegex(FileNotFoundError, '캡컷 템플릿 프로젝트'):
+                build_capcut_draft(
+                    self.source_video,
+                    [{'group': 'hook', 'path': str(self.source_video)}],
+                    hooks=hooks,
+                    recipes=[],
+                    project_name='실패 테스트',
+                    draft_root=Path(tmp) / 'capcut_work',
+                    template_dir=missing_dir,
+                )
 
     def test_export_clips_include_source_toggle(self):
         import zipfile
@@ -1183,6 +1405,7 @@ class TestExport(unittest.TestCase):
                     recipes,
                     project_name='폴백 테스트',
                     draft_root=tmp_path / 'capcut_work',
+                    template_dir=self.template_dir,
                 )
 
             self.assertEqual(attempts['n'], 2)
@@ -1193,7 +1416,7 @@ class TestExport(unittest.TestCase):
             seg0_end = segs[0]['target_timerange']['start'] + segs[0]['target_timerange']['duration']
             self.assertEqual(segs[1]['target_timerange']['start'] - seg0_end, 2_000_000)
             material_paths = {Path(m['path']).name for m in data['materials']['videos']}
-            expected_paths = {Path(c['path']).name for c in exported['clips']}
+            expected_paths = {Path(c['path']).name for c in exported['clips']} | {'top_v5.png'}
             self.assertEqual(material_paths, expected_paths)
 
 
@@ -1217,6 +1440,10 @@ class TestService(unittest.TestCase):
         cls.root = Path(cls._temp.name)
         cls.source_video = cls.root / 'source_16x9.mp4'
         cls.light_audio = cls.root / 'light_audio.wav'
+        cls.capcut_drafts = cls.root / 'capcut_drafts'
+        _create_fake_capcut_template(cls.capcut_drafts)
+        cls._drafts_env_patch = patch.dict(os.environ, {'CAPCUT_DRAFTS_DIR': str(cls.capcut_drafts)})
+        cls._drafts_env_patch.start()
 
         # 12s synthetic 16:9 video with alternating silence + speech-like tone
         audio_filter = (
@@ -1254,6 +1481,7 @@ class TestService(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls._drafts_env_patch.stop()
         cls._temp.cleanup()
 
     def _sample_segments(self):
@@ -1815,6 +2043,10 @@ class TestRoutes(unittest.TestCase):
         cls.root = Path(cls._temp.name)
         cls.source_video = cls.root / 'source_16x9.mp4'
         cls.light_audio = cls.root / 'light_audio.wav'
+        cls.capcut_drafts = cls.root / 'capcut_drafts'
+        _create_fake_capcut_template(cls.capcut_drafts)
+        cls._drafts_env_patch = patch.dict(os.environ, {'CAPCUT_DRAFTS_DIR': str(cls.capcut_drafts)})
+        cls._drafts_env_patch.start()
 
         audio_filter = (
             'anullsrc=r=16000:cl=mono:d=1[a0];'
@@ -1851,6 +2083,7 @@ class TestRoutes(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls._drafts_env_patch.stop()
         cls._temp.cleanup()
 
     def setUp(self):

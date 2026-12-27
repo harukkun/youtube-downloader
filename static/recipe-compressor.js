@@ -654,8 +654,8 @@
     const head = el('div', undefined, 'rc-result-head');
     head.append(el('strong', `캡컷 프로젝트: ${exp.project_name || job.project_title || '레시피 압축'}`));
     const metaLabel = exp.include_source && exp.source_ready
-      ? `16:9 타임라인 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개 · 원본 영상 포함`
-      : `16:9 타임라인 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개`;
+      ? `알쿡_템플릿_v5 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개 · 원본 영상 포함`
+      : `알쿡_템플릿_v5 · 총 ${formatTime(durSec)} · 클립 ${exp.clip_count || 0}개`;
     head.append(el('span', metaLabel, 'rc-meta'));
     target.append(head);
 
