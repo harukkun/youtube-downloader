@@ -568,10 +568,13 @@
   width: 92px;
 }
 
-.rc-item-controls input[type="number"] {
+.rc-time-input {
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-item-controls input.rc-time-input {
   padding: 7px 8px;
   font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
 }
 
 .rc-item-controls button {

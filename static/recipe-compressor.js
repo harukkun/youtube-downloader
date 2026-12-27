@@ -77,6 +77,50 @@
     return `${String(mins).padStart(2, '0')}:${secs}`;
   }
 
+  function formatTimeInput(seconds) {
+    const safe = Math.max(0, Number(seconds) || 0);
+    const totalTenths = Math.round(safe * 10);
+    const tenths = totalTenths % 10;
+    const totalSecs = Math.floor(totalTenths / 10);
+    const hours = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    const secs = totalSecs % 60;
+    const frac = tenths ? `.${tenths}` : '';
+    if (hours > 0) {
+      return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}${frac}`;
+    }
+    return `${mins}:${String(secs).padStart(2, '0')}${frac}`;
+  }
+
+  function parseTimeInput(raw) {
+    const text = String(raw ?? '').trim().replace(/：/g, ':');
+    if (!text) return NaN;
+    if (!text.includes(':')) {
+      if (!/^\d+(?:\.\d+)?$/.test(text)) return NaN;
+      const num = Number(text);
+      return Number.isFinite(num) && num >= 0 ? num : NaN;
+    }
+    const parts = text.split(':');
+    if (parts.length !== 2 && parts.length !== 3) return NaN;
+    if (parts.length === 2) {
+      if (!/^\d+$/.test(parts[0]) || !/^\d{1,2}(?:\.\d+)?$/.test(parts[1])) return NaN;
+      const mins = Number(parts[0]);
+      const secs = Number(parts[1]);
+      if (!Number.isFinite(mins) || !Number.isFinite(secs) || secs >= 60) return NaN;
+      return Math.round((mins * 60 + secs) * 1000) / 1000;
+    }
+    if (!/^\d+$/.test(parts[0]) || !/^\d{1,2}$/.test(parts[1]) || !/^\d{1,2}(?:\.\d+)?$/.test(parts[2])) {
+      return NaN;
+    }
+    const hours = Number(parts[0]);
+    const mins = Number(parts[1]);
+    const secs = Number(parts[2]);
+    if (!Number.isFinite(hours) || !Number.isFinite(mins) || !Number.isFinite(secs) || mins >= 60 || secs >= 60) {
+      return NaN;
+    }
+    return Math.round((hours * 3600 + mins * 60 + secs) * 1000) / 1000;
+  }
+
   function showError(err) {
     const box = $('rcError');
     box.textContent = err?.message || String(err);
@@ -309,10 +353,10 @@
     if (!rawStart || !rawEnd) {
       throw new Error('클립 시작·종료 시간을 모두 입력해주세요.');
     }
-    const start = Number(rawStart);
-    const end = Number(rawEnd);
+    const start = parseTimeInput(rawStart);
+    const end = parseTimeInput(rawEnd);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
-      throw new Error('클립 시작·종료 시간은 0 이상이며 시작 < 종료여야 합니다.');
+      throw new Error('클립 시작·종료 시간은 1:52 또는 초 단위로 입력하며 시작 < 종료여야 합니다.');
     }
     return { start, end };
   }
@@ -495,18 +539,20 @@
       const key = draftKey(group, item.id);
       const savedDraft = timeDrafts.get(key);
       const startInput = el('input');
-      startInput.type = 'number';
-      startInput.min = '0';
-      startInput.step = '0.1';
-      startInput.value = savedDraft ? savedDraft.start : Number(item.start).toFixed(1);
+      startInput.type = 'text';
+      startInput.inputMode = 'decimal';
+      startInput.placeholder = '0:00';
+      startInput.className = 'rc-time-input';
+      startInput.value = savedDraft ? savedDraft.start : formatTimeInput(item.start);
       startInput.disabled = busy;
       startInput.setAttribute('aria-label', `${item.text || item.id} 시작 시간`);
 
       const endInput = el('input');
-      endInput.type = 'number';
-      endInput.min = '0';
-      endInput.step = '0.1';
-      endInput.value = savedDraft ? savedDraft.end : Number(item.end).toFixed(1);
+      endInput.type = 'text';
+      endInput.inputMode = 'decimal';
+      endInput.placeholder = '0:00';
+      endInput.className = 'rc-time-input';
+      endInput.value = savedDraft ? savedDraft.end : formatTimeInput(item.end);
       endInput.disabled = busy;
       endInput.setAttribute('aria-label', `${item.text || item.id} 종료 시간`);
 
@@ -524,9 +570,9 @@
         return saveCandidateTiming(group, item.id);
       });
 
-      const startLabel = el('label', '시작 (초)');
+      const startLabel = el('label', '시작');
       startLabel.append(startInput);
-      const endLabel = el('label', '종료 (초)');
+      const endLabel = el('label', '종료');
       endLabel.append(endInput);
 
       const playBtn = el('button', '구간 재생', 'secondary');
@@ -957,10 +1003,10 @@
       if (!rawStart || !rawEnd) {
         throw new Error('직접 추가할 시작·종료 시간을 모두 입력해주세요.');
       }
-      const startVal = Number(rawStart);
-      const endVal = Number(rawEnd);
+      const startVal = parseTimeInput(rawStart);
+      const endVal = parseTimeInput(rawEnd);
       if (!Number.isFinite(startVal) || !Number.isFinite(endVal) || startVal < 0 || endVal <= startVal) {
-        throw new Error('직접 추가할 시작·종료 시간을 올바르게 입력해주세요 (시작 < 종료).');
+        throw new Error('직접 추가할 시작·종료 시간을 1:52 또는 초 단위로 올바르게 입력해주세요 (시작 < 종료).');
       }
       const text = $('rcManualText').value.trim();
       const next = await api(`/jobs/${targetId}/manual-clip`, 'POST', {
@@ -1042,11 +1088,11 @@
   })));
 
   $('rcMarkStart').addEventListener('click', () => {
-    $('rcManualStart').value = ($('rcPlayer').currentTime || 0).toFixed(1);
+    $('rcManualStart').value = formatTimeInput($('rcPlayer').currentTime || 0);
   });
 
   $('rcMarkEnd').addEventListener('click', () => {
-    $('rcManualEnd').value = ($('rcPlayer').currentTime || 0).toFixed(1);
+    $('rcManualEnd').value = formatTimeInput($('rcPlayer').currentTime || 0);
   });
 
   $('rcAddHook').addEventListener('click', action(() => addManual('hook')));

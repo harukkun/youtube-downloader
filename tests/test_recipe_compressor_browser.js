@@ -86,10 +86,10 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
   assert.equal(await page.locator('#rcRecipesBody').isVisible(), true);
   assert.equal(await page.locator('#rcRecipesCollapse').getAttribute('aria-expanded'), 'true');
 
-  // 4. Add a manual range clip via UI -> added to recipe list and updates total duration without errors
+  // 4. Add a manual range clip via UI (using M:SS.s format) -> added to recipe list and updates total duration without errors
   const recipeTotalBefore = await page.locator('#rcRecipeTotal').innerText();
-  await page.locator('#rcManualStart').fill('2.0');
-  await page.locator('#rcManualEnd').fill('3.5');
+  await page.locator('#rcManualStart').fill('0:02');
+  await page.locator('#rcManualEnd').fill('0:03.5');
   await page.locator('#rcManualText').fill('수동 추가 양념 설명');
   await page.locator('#rcAddRecipe').click();
 
@@ -110,13 +110,28 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
     hookTotalBefore,
   );
   const hookTotalBeforeTiming = await page.locator('#rcHookTotal').innerText();
-  const firstHookEnd = page.locator('#rcHooksList .rc-item').first().locator('input[type="number"]').nth(1);
-  const endBefore = Number(await firstHookEnd.inputValue());
+  const firstHookEnd = page.locator('#rcHooksList .rc-item').first().locator('input.rc-time-input').nth(1);
+  const parseClock = raw => {
+    const parts = raw.trim().split(':').map(Number);
+    return parts.length === 2 ? parts[0] * 60 + parts[1] : parts[0];
+  };
+  const formatClock = rawSeconds => {
+    const totalTenths = Math.round(Number(rawSeconds) * 10);
+    const tenths = totalTenths % 10;
+    const totalSecs = Math.floor(totalTenths / 10);
+    const mins = Math.floor(totalSecs / 60);
+    const secs = String(totalSecs % 60).padStart(2, '0');
+    return `${mins}:${secs}${tenths ? `.${tenths}` : ''}`;
+  };
+  const endBeforeRaw = await firstHookEnd.inputValue();
+  assert.match(endBeforeRaw, /^\d+:\d{2}(?:\.\d)?$/);
+  const endBefore = parseClock(endBeforeRaw);
   const adjustedEnd = (endBefore + 0.1).toFixed(1);
+  const adjustedEndClock = formatClock(adjustedEnd);
   const timingRespPromise = page.waitForResponse(
     resp => resp.url().includes('/candidates') && resp.request().method() === 'POST' && resp.status() === 200,
   );
-  await firstHookEnd.fill(adjustedEnd);
+  await firstHookEnd.fill(adjustedEndClock);
   await firstHookEnd.dispatchEvent('change');
   const timingResp = await timingRespPromise;
   const timingBody = await timingResp.json();
@@ -127,7 +142,7 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
   );
 
   // 4b-2. Empty timing input must be rejected (never silently coerced to 0)
-  const firstHookStart = page.locator('#rcHooksList .rc-item').first().locator('input[type="number"]').nth(0);
+  const firstHookStart = page.locator('#rcHooksList .rc-item').first().locator('input.rc-time-input').nth(0);
   const startBefore = await firstHookStart.inputValue();
   await firstHookStart.fill('');
   await firstHookStart.dispatchEvent('change');
@@ -139,7 +154,8 @@ const base = process.env.RECIPE_COMPRESSOR_FIXTURE_URL || 'http://127.0.0.1:8881
 
   // 4b-3. Edit timing and immediately toggle a checkbox without waiting: timing edit must persist
   const adjustedEnd2 = (Number(adjustedEnd) + 0.1).toFixed(1);
-  await firstHookEnd.fill(adjustedEnd2);
+  const adjustedEnd2Clock = formatClock(adjustedEnd2);
+  await firstHookEnd.fill(adjustedEnd2Clock);
   await page.locator('#rcHooksList .rc-item input[type="checkbox"]').nth(1).uncheck();
   await page.waitForFunction(
     expected => {

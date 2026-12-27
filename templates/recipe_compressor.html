@@ -115,13 +115,13 @@
           <h3>직접 구간 추가</h3>
           <div class="rc-manual-times">
             <div class="rc-time-col">
-              <label for="rcManualStart">시작 (초)</label>
-              <input id="rcManualStart" type="number" min="0" step="0.1" placeholder="0.0">
+              <label for="rcManualStart">시작</label>
+              <input id="rcManualStart" type="text" inputmode="decimal" class="rc-time-input" placeholder="0:00">
               <button type="button" id="rcMarkStart" class="secondary" disabled>현재 위치 시작</button>
             </div>
             <div class="rc-time-col">
-              <label for="rcManualEnd">종료 (초)</label>
-              <input id="rcManualEnd" type="number" min="0" step="0.1" placeholder="3.0">
+              <label for="rcManualEnd">종료</label>
+              <input id="rcManualEnd" type="text" inputmode="decimal" class="rc-time-input" placeholder="0:03">
               <button type="button" id="rcMarkEnd" class="secondary" disabled>현재 위치 종료</button>
             </div>
           </div>
